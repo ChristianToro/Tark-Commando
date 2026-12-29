@@ -21,16 +21,16 @@ You want a 2D campaign game that plays like *Commando* (top-down, pushing up thr
 
 ## Start here (for the building session)
 
-**Status (2026-12-29):** planning only. No code exists. The folder is a local git repo with no remote. Begin at M0.
+**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. Begin at M1. The folder is a local git repo with no remote.
 
 **Already installed on this machine**
 - Blood 0.0.26 in `~/.blood`. Native check, lint, test, run and build all passed on a sample project.
 - Clang 18.1.8 and `wasm-ld` in `~/.local/opt/llvm-18`. System Clang is 14, which is too old for Blood.
-- Google Chrome, Bun and Node 24. The Playwright package is not installed in this project yet.
+- Google Chrome, Bun and Node 24. Playwright is a dev dependency in `e2e/`.
 
-**Not tested yet:** building Blood to WebAssembly. M0 exists to prove it.
+**Commands:** `scripts/dev.sh` builds and serves the game; `scripts/check.sh` runs every check.
 
-Neither tool is on `PATH` by default, so put this in `scripts/env.sh`:
+Neither tool is on `PATH` by default. `scripts/env.sh` sets this up:
 
 ```sh
 export PATH="$HOME/.blood/bin:$PATH"

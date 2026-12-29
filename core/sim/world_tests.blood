@@ -1,0 +1,49 @@
+namespace tc.sim
+
+priv fn run(seed: u64, buttons: u32, ticks: u64) -> World {
+    let w = World.new(seed)
+    for _ in 0..ticks { w.step(Input { buttons }) }
+    w
+}
+
+test "same seed and inputs give the same hash" (seed: u64) {
+    assert run(seed, BTN_UP | BTN_SPRINT, 300).hash() == run(seed, BTN_UP | BTN_SPRINT, 300).hash()
+}
+
+test "seed and input both change the hash" {
+    assert run(1, BTN_UP, 60).hash() != run(2, BTN_UP, 60).hash()
+    assert run(1, BTN_UP, 60).hash() != run(1, BTN_LEFT, 60).hash()
+}
+
+test "player moves the way the buttons say" {
+    let start = World.new(7).player
+    let up = run(7, BTN_UP, 10).player
+    assert up.y < start.y && up.x == start.x
+    let right = run(7, BTN_RIGHT, 10).player
+    assert right.x > start.x && right.y == start.y
+    assert run(7, BTN_LEFT | BTN_RIGHT, 10).player.x == start.x
+}
+
+test "everything stays in bounds" (seed: u64) {
+    let w = run(seed, BTN_UP | BTN_LEFT | BTN_SPRINT, 2000)
+    assert w.player.x == PLAYER_HALF * tc.math.ONE
+    assert w.player.y == PLAYER_HALF * tc.math.ONE
+    for b in w.crowd { assert b.x >= 0 && b.x <= MAX_X && b.y >= 0 && b.y <= MAX_Y }
+}
+
+test "hostile aim values are clamped" {
+    let w = World.new(1)
+    w.step(Input { aim_x: std.i32.MIN, aim_y: std.i32.MAX })
+    assert w.aim_x == 0
+    assert w.aim_y == MAX_Y
+}
+
+test "input survives its byte encoding" {
+    let log: Vec<u8> = Vec.filled<u8>(INPUT_BYTES, 0)
+    std.bytes.store_u32_le_slice(mut log, 0, BTN_DOWN)
+    let neg: i32 = -5
+    std.bytes.store_u32_le_slice(mut log, 4, neg.to_u32())
+    std.bytes.store_u32_le_slice(mut log, 8, 99)
+    let i = Input.read(log, 0)
+    assert i.buttons == BTN_DOWN && i.aim_x == -5 && i.aim_y == 99
+}

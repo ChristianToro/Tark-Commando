@@ -1,0 +1,144 @@
+/// The M0 world: one box the player moves, and a crowd of drifting boxes to load the pipeline.
+namespace tc.sim
+
+pub const VIEW_W: i32 = 480
+pub const VIEW_H: i32 = 270
+pub const CROWD: u64 = 500
+
+pub const BTN_UP: u32 = 1
+pub const BTN_DOWN: u32 = 2
+pub const BTN_LEFT: u32 = 4
+pub const BTN_RIGHT: u32 = 8
+pub const BTN_SPRINT: u32 = 16
+
+/// Bytes in one recorded input: buttons, aim x, aim y (little-endian 32-bit each).
+pub const INPUT_BYTES: u64 = 12
+
+priv const PLAYER_HALF: i32 = 6
+priv const WALK: i32 = 384
+priv const SPRINT: i32 = 640
+
+@derive(Copy, Eq)
+pub struct Input {
+    pub buttons: u32 = 0
+    pub aim_x: i32 = 0
+    pub aim_y: i32 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Body {
+    pub x: i32
+    pub y: i32
+    pub vx: i32
+    pub vy: i32
+    pub kind: u32
+}
+
+pub struct World {
+    pub tick: u64
+    pub rng: std.rand.Rng
+    pub player: Body
+    pub aim_x: i32
+    pub aim_y: i32
+    pub crowd: Vec<Body>
+}
+
+priv const MAX_X: i32 = VIEW_W * tc.math.ONE
+priv const MAX_Y: i32 = VIEW_H * tc.math.ONE
+
+pub fn World.new(seed: u64) -> World {
+    let rng = std.rand.seeded(seed)
+    let crowd: Vec<Body> = Vec.with_capacity<Body>(CROWD)
+    for i in 0..CROWD {
+        crowd.push(Body {
+            x: rng.range_i32(0, MAX_X)
+            y: rng.range_i32(0, MAX_Y)
+            vx: rng.range_i32(-200, 200)
+            vy: rng.range_i32(-200, 200)
+            kind: 1 + (i % 4).to_u32()
+        })
+    }
+    World {
+        tick: 0
+        rng
+        player: Body { x: MAX_X / 2, y: MAX_Y * 3 / 4, vx: 0, vy: 0, kind: 0 }
+        aim_x: 0
+        aim_y: 0
+        crowd
+    }
+}
+
+priv fn held(input: Input, button: u32) -> bool { input.buttons & button != 0 }
+
+priv fn axis(input: Input, neg: u32, pos: u32) -> i32 {
+    let v: i32 = 0
+    if held(input, neg) { v -= 1 }
+    if held(input, pos) { v += 1 }
+    v
+}
+
+/// Advances exactly one 1/60 s tick.
+pub fn World.step(mut w: World, input: Input) {
+    let dx = axis(input, BTN_LEFT, BTN_RIGHT)
+    let dy = axis(input, BTN_UP, BTN_DOWN)
+    let speed: i32 = if held(input, BTN_SPRINT) { SPRINT } else { WALK }
+    // 181/256 is 1/sqrt(2): diagonal movement is no faster than straight movement.
+    let v: i32 = if dx != 0 && dy != 0 { speed * 181 / 256 } else { speed }
+    let half: i32 = PLAYER_HALF * tc.math.ONE
+    w.player.vx = dx * v
+    w.player.vy = dy * v
+    w.player.x = tc.math.clamp(w.player.x + w.player.vx, half, MAX_X - half)
+    w.player.y = tc.math.clamp(w.player.y + w.player.vy, half, MAX_Y - half)
+    // The aim comes straight from the host, so bound it before it enters the state.
+    w.aim_x = tc.math.clamp(input.aim_x, 0, MAX_X)
+    w.aim_y = tc.math.clamp(input.aim_y, 0, MAX_Y)
+
+    // One body a tick changes course, so the random stream is part of every replay.
+    let pick = w.rng.below(CROWD)
+    let nvx = w.rng.range_i32(-200, 200)
+    let nvy = w.rng.range_i32(-200, 200)
+    w.crowd[pick].vx = nvx
+    w.crowd[pick].vy = nvy
+
+    for b in mut w.crowd {
+        b.x += b.vx
+        b.y += b.vy
+        if b.x < 0 || b.x > MAX_X {
+            b.vx = -b.vx
+            b.x = tc.math.clamp(b.x, 0, MAX_X)
+        }
+        if b.y < 0 || b.y > MAX_Y {
+            b.vy = -b.vy
+            b.y = tc.math.clamp(b.y, 0, MAX_Y)
+        }
+    }
+    w.tick += 1
+}
+
+priv fn hash_body(h0: u64, b: Body) -> u64 {
+    let h = tc.math.mix_i32(h0, b.x)
+    h = tc.math.mix_i32(h, b.y)
+    h = tc.math.mix_i32(h, b.vx)
+    h = tc.math.mix_i32(h, b.vy)
+    tc.math.mix(h, b.kind.to_u64())
+}
+
+/// Hashes every field that affects later ticks.
+pub fn World.hash(w: World) -> u64 {
+    let h = tc.math.mix(tc.math.FNV_OFFSET, w.tick)
+    h = tc.math.mix(h, w.rng.state)
+    h = hash_body(h, w.player)
+    h = tc.math.mix_i32(h, w.aim_x)
+    h = tc.math.mix_i32(h, w.aim_y)
+    for b in w.crowd { h = hash_body(h, b) }
+    h
+}
+
+/// Reads one recorded input. The caller guarantees `at + INPUT_BYTES` is inside `log`.
+pub fn Input.read(log: [u8], at: u64) -> Input {
+    Input {
+        buttons: std.bytes.load_u32_le(log, at)
+        aim_x: std.bytes.load_u32_le(log, at + 4).to_i32()
+        aim_y: std.bytes.load_u32_le(log, at + 8).to_i32()
+    }
+}

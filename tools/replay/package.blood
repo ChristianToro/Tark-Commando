@@ -1,0 +1,7 @@
+/// Replays an input log natively, to compare its hashes with the WebAssembly build.
+Package {
+    name: "tc_replay"
+    entry: "tc_replay.main"
+    deps: [Dep { name: "tc_core", caps: [] }]
+    caps: [.Stdio, .Env]
+}
