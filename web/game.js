@@ -1,7 +1,8 @@
 // Wraps the tc_* exports. Runs unchanged in the browser and in Node, so tests use the real one.
 
 export const INPUT_BYTES = 12;
-const FRAME_VERSION = 1;
+const FRAME_VERSION = 2;
+const SOUNDS = 12;
 
 export class Game {
   static async load(bytes, seed = 1n) {
@@ -45,19 +46,42 @@ export class Game {
     if (this.x.tc_step(this.handle, this.inputPtr, INPUT_BYTES) !== 1) throw new Error('tc_step refused');
   }
 
-  // Returns the draw list. It is only valid until the next call into the game.
-  frame() {
-    let size = this.x.tc_frame(this.handle, this.outPtr, this.outSize) >>> 0;
+  // Runs an export that fills the shared output buffer, growing the buffer if it asks for more.
+  fill(write) {
+    let size = write(this.outPtr, this.outSize) >>> 0;
     if (size > this.outSize) {
       this.x.blood_free(this.outPtr, this.outSize);
-      this.outSize = size;
-      this.outPtr = this.alloc(size);
-      size = this.x.tc_frame(this.handle, this.outPtr, this.outSize) >>> 0;
+      // Some headroom, so a busier frame doesn't grow it again.
+      this.outSize = Math.ceil(size * 1.5 / 16) * 16;
+      this.outPtr = this.alloc(this.outSize);
+      size = write(this.outPtr, this.outSize) >>> 0;
     }
+    return size;
+  }
+
+  // Returns the draw list (core/view/frame.blood). It is only valid until the next call into the game.
+  frame() {
+    const size = this.fill((ptr, len) => this.x.tc_frame(this.handle, ptr, len));
     if (size === 0) throw new Error('tc_frame refused');
     const words = new Int32Array(this.x.memory.buffer, this.outPtr, size / 4);
     if (words[0] !== FRAME_VERSION) throw new Error(`unknown frame version ${words[0]}`);
     return words;
+  }
+
+  // The sprite atlas, copied out of WebAssembly memory.
+  atlas() {
+    const size = this.fill((ptr, len) => this.x.tc_atlas(ptr, len));
+    const [width, height, cell, columns] = new Uint32Array(this.x.memory.buffer, this.outPtr, 4);
+    const pixels = new Uint8ClampedArray(this.x.memory.buffer, this.outPtr + 16, size - 16).slice();
+    return { width, height, cell, columns, pixels };
+  }
+
+  // Every sound as mono 22050 Hz samples from -1 to 1, indexed by sound id.
+  sounds() {
+    return Array.from({ length: SOUNDS }, (_, id) => {
+      const size = this.fill((ptr, len) => this.x.tc_sfx(id, ptr, len));
+      return Float32Array.from(new Int16Array(this.x.memory.buffer, this.outPtr, size / 2), (v) => v / 32768);
+    });
   }
 
   hash() { return BigInt.asUintN(64, this.x.tc_hash(this.handle)); }

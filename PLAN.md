@@ -21,7 +21,7 @@ You want a 2D campaign game that plays like *Commando* (top-down, pushing up thr
 
 ## Start here (for the building session)
 
-**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. Begin at M1. The folder is a local git repo with no remote.
+**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is built and its automated checks pass; it is waiting on the playtest (does moving and shooting feel good?). Don't start M2 until it does. Feel values are the constants at the top of `core/sim/world.blood`. The folder is a local git repo with no remote.
 
 **Already installed on this machine**
 - Blood 0.0.26 in `~/.blood`. Native check, lint, test, run and build all passed on a sample project.

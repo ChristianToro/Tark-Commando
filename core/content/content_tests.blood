@@ -1,0 +1,25 @@
+namespace tc.content
+
+test "Freight Yard is well formed" {
+    let level = tc.sim.Level.parse(FREIGHT_YARD)
+    let width: u64 = 0
+    for line in FREIGHT_YARD.lines() {
+        if line.is_empty() { continue }
+        if width == 0 { width = line.len() }
+        assert line.len() == width
+        for i in 0..line.len() { assert ".,=E#rbxsfGPSgm".contains(line[i..i + 1]) }
+    }
+    let g = level.grid
+    assert g.w * 16 >= tc.sim.VIEW_W && g.h * 16 >= tc.sim.VIEW_H
+    for x in 0..g.w { assert g.at(x, 0) == tc.sim.T_WALL && g.at(x, g.h - 1) == tc.sim.T_WALL }
+    for y in 0..g.h { assert g.at(0, y) == tc.sim.T_WALL && g.at(g.w - 1, y) == tc.sim.T_WALL }
+    assert level.strays.len() >= 30
+}
+
+test "the exit can be reached without breaking anything, and so can every spawn" {
+    let level = tc.sim.Level.parse(FREIGHT_YARD)
+    let bot = tc.bot.Bot.new(level.grid, false)
+    assert bot.reaches(level.grid, level.player.x, level.player.y)
+    for s in level.strays { assert bot.reaches(level.grid, s.x, s.y) }
+    for k in level.pickups { assert bot.reaches(level.grid, k.x, k.y) }
+}

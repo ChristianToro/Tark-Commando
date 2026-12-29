@@ -1,9 +1,11 @@
 import { defineConfig } from '@playwright/test';
+import { CHROME } from './chrome.js';
 
 const PORT = 8199;
 
 export default defineConfig({
   testDir: '.',
+  globalSetup: './chrome.js',
   workers: 4,
   fullyParallel: true,
   // Timing waits for everything else to finish, so other tests can't skew it.
@@ -12,7 +14,11 @@ export default defineConfig({
     { name: 'perf', testMatch: 'perf.spec.js', dependencies: ['functional'] },
   ],
   reporter: 'list',
-  use: { channel: 'chrome', baseURL: `http://localhost:${PORT}`, viewport: { width: 1000, height: 600 } },
+  use: {
+    connectOptions: { wsEndpoint: `ws://${CHROME.host}:${CHROME.port}${CHROME.wsPath}` },
+    baseURL: `http://localhost:${PORT}`,
+    viewport: { width: 1000, height: 600 },
+  },
   webServer: {
     command: 'node ../scripts/serve.mjs',
     env: { PORT: String(PORT) },

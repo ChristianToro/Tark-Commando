@@ -1,0 +1,29 @@
+namespace tc.bot
+
+test "the bot walks Freight Yard from spawn to exit" {
+    let log = std.bytes.Bytes.new()
+    let w = play(1, false, 6000, mut log)
+    assert w.phase is .Out
+}
+
+test "the bot can fight its way through" (seed: u64) {
+    let log = std.bytes.Bytes.new()
+    let w = play(seed, true, 20000, mut log)
+    // Win or lose, a raid must end; it must never get stuck.
+    assert !(w.phase is .Playing)
+    assert w.kills > 0
+}
+
+test "recorded raids cover both endings and explosions" {
+    let escaped: u64 = 0
+    let died: u64 = 0
+    let blasts: u64 = 0
+    for seed: u64 in 1..9 {
+        let log = std.bytes.Bytes.new()
+        let w = play(seed, true, 20000, mut log)
+        if w.phase is .Out { escaped += 1 } else { died += 1 }
+        for d in w.fx.decals { if d.mark is .Scorch { blasts += 1 } }
+    }
+    dbg((escaped, died, blasts))
+    assert escaped >= 4 && died >= 1 && blasts >= 3
+}

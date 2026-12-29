@@ -1,37 +1,199 @@
 /// World -> packed draw list, all little-endian 32-bit words.
 ///
-/// Header (4 words): format version, sprite count, aim x, aim y.
-/// Sprite (4 words): kind, x, y, flags. Coordinates are screen positions in 1/256 px.
+/// Header (16 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
+///   phase ticks, health, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 reloading),
+///   grenades, kills, hurt ticks, aim spread.
+/// Sprite (4 words): atlas cell, x, y, alpha 0..255. In draw order.
+/// Line (5 words): x0, y0, x1, y1, alpha.
+/// Cue (4 words): sequence number, sound id, x, y.
+/// Positions are world coordinates in 1/256 px unless noted.
 namespace tc.view
 
-pub const FRAME_VERSION: u32 = 1
-pub const HEADER_BYTES: u64 = 16
-pub const SPRITE_BYTES: u64 = 16
+pub const FRAME_VERSION: u32 = 2
+pub const HEADER_BYTES: u64 = 64
 
-pub fn frame_size(w: tc.sim.World) -> u64 { HEADER_BYTES + (w.crowd.len() + 1) * SPRITE_BYTES }
+/// Writes while there is room and keeps counting when there isn't.
+@derive(Copy)
+priv struct Pen { at: u64 }
 
-priv fn put_sprite(mut out: [u8], at: u64, b: tc.sim.Body) {
-    std.bytes.store_u32_le_slice(mut out, at, b.kind)
-    std.bytes.store_u32_le_slice(mut out, at + 4, b.x.to_u32())
-    std.bytes.store_u32_le_slice(mut out, at + 8, b.y.to_u32())
-    std.bytes.store_u32_le_slice(mut out, at + 12, 0)
+priv fn Pen.word(mut p: Pen, mut out: [u8], v: i32) {
+    if p.at + 4 <= out.len() { std.bytes.store_u32_le_slice(mut out, p.at, v.to_u32()) }
+    p.at += 4
 }
 
-/// Writes the frame and returns its size. If `out` is too small, writes nothing and returns the
-/// size needed, so the caller can grow its buffer and retry.
-pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
-    let need = frame_size(w)
-    if out.len() < need { return need }
-    std.bytes.store_u32_le_slice(mut out, 0, FRAME_VERSION)
-    std.bytes.store_u32_le_slice(mut out, 4, (w.crowd.len() + 1).to_u32())
-    std.bytes.store_u32_le_slice(mut out, 8, w.aim_x.to_u32())
-    std.bytes.store_u32_le_slice(mut out, 12, w.aim_y.to_u32())
-    let at: u64 = HEADER_BYTES
-    for b in w.crowd {
-        put_sprite(mut out, at, b)
-        at += SPRITE_BYTES
+priv fn Pen.sprite(mut p: Pen, mut out: [u8], mut count: i32, cell: i32, x: i32, y: i32, alpha: i32) {
+    p.word(mut out, cell)
+    p.word(mut out, x)
+    p.word(mut out, y)
+    p.word(mut out, alpha)
+    count += 1
+}
+
+/// Half a cell beyond the view on each side, in 1/256 px.
+priv const MARGIN: i32 = 12 * 256
+
+priv fn visible(cam: tc.math.Vec2, x: i32, y: i32) -> bool {
+    x > cam.x - MARGIN && y > cam.y - MARGIN && x < cam.x + tc.sim.VIEW_W * 256 + MARGIN && y < cam.y + tc.sim.VIEW_H * 256 + MARGIN
+}
+
+/// The camera with recoil and shake applied. Aiming uses the steady one.
+priv fn shaken(w: tc.sim.World) -> tc.math.Vec2 {
+    let n = std.rand.splitmix_word(77, w.tick)
+    let reach = w.fx.shake * 48
+    let jx = ((n & 0xffff).to_i32() - 32768) * reach / 32768
+    let jy = ((n >> 16 & 0xffff).to_i32() - 32768) * reach / 32768
+    tc.math.Vec2 { x: w.cam.x + w.fx.kick.x + jx, y: w.cam.y + w.fx.kick.y + jy }
+}
+
+/// The sprite for a tile. Tall blocks show their front where the tile below them is open.
+priv fn tile_cell(g: tc.sim.Grid, tx: i32, ty: i32) -> i32 {
+    let t = g.at(tx, ty)
+    let below = g.at(tx, ty + 1)
+    let front: i32 = if below != t { 1 } else { 0 }
+    let vary = tc.art.grain(5, tx % 64, ty, 12)
+    tc.art.TILES + match t {
+        tc.sim.T_GRAVEL => tc.art.GRAVEL + vary % 4,
+        tc.sim.T_CONCRETE => tc.art.CONCRETE + (if vary == 0 { 1 } else { 0 }),
+        tc.sim.T_RAIL => tc.art.RAIL,
+        tc.sim.T_RUBBLE => tc.art.RUBBLE,
+        tc.sim.T_EXIT => tc.art.EXIT,
+        tc.sim.T_WALL => tc.art.WALL + front,
+        tc.sim.T_BOX_RED => tc.art.BOX_RED + front,
+        tc.sim.T_BOX_BLUE => tc.art.BOX_BLUE + front,
+        tc.sim.T_CRATE => tc.art.CRATE + (if g.hp[(ty * g.w + tx).to_u64()] * 2 < tc.sim.tile_hp(t) { 1 } else { 0 }),
+        tc.sim.T_SANDBAG => tc.art.SANDBAG,
+        tc.sim.T_GATE => tc.art.GATE,
+        _ => tc.art.FENCE,
     }
-    // The player is drawn last, on top.
-    put_sprite(mut out, at, w.player)
-    need
+}
+
+priv fn draw_tiles(g: tc.sim.Grid, cam: tc.math.Vec2, mut p: Pen, mut out: [u8], mut n: i32) {
+    let x0 = std.num.max((cam.x - 256) / tc.sim.TILE, 0)
+    let y0 = std.num.max((cam.y - 256) / tc.sim.TILE, 0)
+    let x1 = std.num.min((cam.x + tc.sim.VIEW_W * 256) / tc.sim.TILE, g.w - 1)
+    let y1 = std.num.min((cam.y + tc.sim.VIEW_H * 256) / tc.sim.TILE, g.h - 1)
+    for ty in y0..=y1 {
+        for tx in x0..=x1 {
+            let x = tc.sim.tile_center(tx)
+            let y = tc.sim.tile_center(ty)
+            let t = g.at(tx, ty)
+            // A fence is see-through, so it needs ground under it.
+            if t == tc.sim.T_FENCE { p.sprite(mut out, mut n, tc.art.TILES + tc.art.GRAVEL, x, y, 255) }
+            p.sprite(mut out, mut n, tile_cell(g, tx, ty), x, y, 255)
+            if t < tc.sim.T_WALL && g.blocks(tx, ty - 1, .Sight) {
+                p.sprite(mut out, mut n, tc.art.TILES + tc.art.SHADE, x, y, 255)
+            }
+        }
+    }
+}
+
+priv fn decal_cell(d: tc.sim.Decal) -> i32 {
+    let v = d.variant.to_i32()
+    tc.art.FX + match d.mark {
+        .Blood => tc.art.SPLAT + v,
+        .Scorch => tc.art.SCORCH + v % 2,
+        .Casing => tc.art.CASING,
+        .Splinter => tc.art.SPLINTER,
+    }
+}
+
+/// The sprite and opacity of a particle at its age.
+priv fn puff_look(p: tc.sim.Particle) -> (i32, i32) {
+    let left = 255 - 255 * p.age / p.life
+    let quarter = std.num.min(4 * p.age / p.life, 3)
+    let look: (i32, i32) = match p.puff {
+        .Fire => (tc.art.FIRE + quarter, 255),
+        .Smoke => (tc.art.SMOKE + quarter, left),
+        .Spark => (tc.art.SPARK, 255),
+        .Dust => (tc.art.DUST + quarter / 2, left),
+        .Blood => (tc.art.BLOOD, 255),
+        .Splinter => (tc.art.SPLINTER, 255),
+        .Casing => (tc.art.CASING, 255),
+        .Flash => (tc.art.FLASH + p.age % 2, 255),
+    }
+    (tc.art.FX + look.0, look.1)
+}
+
+priv fn facing(base: i32, v: tc.math.Vec2) -> i32 { base + tc.math.dir32(v).to_i32() }
+
+/// What a quick look at the magazine tells you. There is no exact count.
+priv fn magazine(p: tc.sim.Player) -> i32 {
+    if p.reload > 0 { 4 } else if p.rounds == 0 { 3 } else if p.rounds * 4 <= tc.sim.MAG_SIZE { 2 }
+    else if p.rounds * 3 <= tc.sim.MAG_SIZE * 2 { 1 } else { 0 }
+}
+
+/// Writes the frame and returns its size. If that is more than `out` holds, the contents are
+/// incomplete: grow the buffer and call again.
+pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
+    let cam = shaken(w)
+    let p = Pen { at: HEADER_BYTES }
+    let n: i32 = 0
+    let fx = tc.art.FX
+    draw_tiles(w.grid, cam, mut p, mut out, mut n)
+    for d in w.fx.decals { if visible(cam, d.x, d.y) { p.sprite(mut out, mut n, decal_cell(d), d.x, d.y, 255) } }
+    for s in w.strays {
+        if s.mood is .Dead && visible(cam, s.x, s.y) { p.sprite(mut out, mut n, facing(tc.art.STRAY_DEAD, s.face), s.x, s.y, 255) }
+    }
+    for k in w.pickups {
+        if visible(cam, k.x, k.y) {
+            let cell = match k.kind { .Grenades => tc.art.BOX_GRENADES, .Medkit => tc.art.BOX_MEDKIT }
+            p.sprite(mut out, mut n, fx + cell, k.x, k.y, 255)
+        }
+    }
+    for s in w.strays {
+        if s.mood is .Dead || !visible(cam, s.x, s.y) { continue }
+        p.sprite(mut out, mut n, fx + tc.art.SHADOW, s.x + 512, s.y + 768, 255)
+        let base = if s.hurt > 2 { tc.art.STRAY_FLASH } else { tc.art.STRAY + s.walked / 7 % 4 * tc.art.COLS }
+        p.sprite(mut out, mut n, facing(base, s.face), s.x, s.y, 255)
+        // A blinking glint on the gun gives away that a shot is coming.
+        if s.mood is .Aim && s.timer < 24 && s.timer / 4 % 2 == 0 {
+            p.sprite(mut out, mut n, fx + tc.art.GLINT, s.x + s.face.x * 11 / 4, s.y + s.face.y * 11 / 4, 255)
+        }
+    }
+    let me = w.player
+    if w.phase is .Dead {
+        p.sprite(mut out, mut n, facing(tc.art.PLAYER_DEAD, me.aim), me.x, me.y, 255)
+    } else {
+        p.sprite(mut out, mut n, fx + tc.art.SHADOW, me.x + 512, me.y + 768, 255)
+        let base = if me.hurt > 10 { tc.art.PLAYER_FLASH } else { tc.art.PLAYER + me.walked / 6 % 4 * tc.art.COLS }
+        p.sprite(mut out, mut n, facing(base, me.aim), me.x, me.y, 255)
+    }
+    for b in w.bullets { if visible(cam, b.x, b.y) { p.sprite(mut out, mut n, fx + tc.art.BULLET, b.x, b.y, 255) } }
+    for a in w.fx.particles {
+        if visible(cam, a.x, a.y) {
+            let look = puff_look(a)
+            p.sprite(mut out, mut n, look.0, a.x, a.y, look.1)
+        }
+    }
+    for g in w.grenades {
+        let (at, up) = g.place()
+        p.sprite(mut out, mut n, fx + tc.art.SHADOW, at.x, at.y + 512, 160)
+        p.sprite(mut out, mut n, fx + tc.art.GRENADE, at.x, at.y - up, 255)
+    }
+
+    let lines: i32 = 0
+    for t in w.fx.tracers {
+        for v in [t.x0, t.y0, t.x1, t.y1, 230 * t.life / tc.sim.TRACER_LIFE] { p.word(mut out, v) }
+        lines += 1
+    }
+    for b in w.bullets {
+        // A short tail shows which way a round is going.
+        let tail = std.num.min(b.travelled, 9 * 256)
+        for v in [b.x - tc.math.along(b.v.x, tail), b.y - tc.math.along(b.v.y, tail), b.x, b.y, 150] { p.word(mut out, v) }
+        lines += 1
+    }
+    let cues: i32 = 0
+    for c in w.fx.cues {
+        for v in [c.seq.to_i32(), c.cue.id().to_i32(), c.x, c.y] { p.word(mut out, v) }
+        cues += 1
+    }
+
+    let head = Pen { at: 0 }
+    let phase: i32 = match w.phase { .Playing => 0, .Dead => 1, .Out => 2 }
+    let spread = 4 + me.heat / 9 + (if me.vx != 0 || me.vy != 0 { 2 } else { 0 })
+    for v in [
+        FRAME_VERSION.to_i32(), n, lines, cues, cam.x, cam.y, w.aim.x, w.aim.y,
+        phase, w.phase_ticks, me.hp, magazine(me), me.grenades, w.kills, me.hurt, spread,
+    ] { head.word(mut out, v) }
+    p.at
 }
