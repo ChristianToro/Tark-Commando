@@ -1,0 +1,78 @@
+/// First-pass sounds: filtered noise plus a sliding tone, in integers. Mono 16-bit at 22050 Hz.
+namespace tc.sfx
+
+pub const RATE: i32 = 22050
+
+/// One layer. `soft` is the low-pass strength (1 is harsh, 40 is a rumble).
+@derive(Copy)
+priv struct Layer { at: i32 = 0, ms: i32, noise: i32 = 0, soft: i32 = 1, tone: i32 = 0, from: i32 = 0, to: i32 = 0 }
+
+priv fn mix_in(mut out: Vec<i32>, l: Layer, seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let start = l.at * RATE / 1000
+    let n = l.ms * RATE / 1000
+    while out.len().to_i32() < start + n { out.push(0) }
+    let low: i32 = 0
+    let phase: i32 = 0
+    for i: i32 in 0..n {
+        // Loudness falls with the square of the time left, in 1024ths.
+        let left = (n - i) * 1024 / n
+        let env = left * left / 1024
+        low += (rng.range_i32(-32000, 32001) - low) / l.soft
+        phase = (phase + l.from + (l.to - l.from) / 64 * (i * 64 / n)) % RATE
+        let saw = phase * 4 / (RATE / 1000) - 2000
+        let tri = (saw.abs() - 1000) * 32
+        let v = low / 256 * l.noise / 100 * 256 / 1024 * env + tri / 256 * l.tone / 100 * 256 / 1024 * env
+        out[(start + i).to_u64()] += v
+    }
+}
+
+priv fn layers(id: u32) -> Vec<Layer> {
+    match id {
+        0 => [Layer { ms: 40, noise: 95 }, Layer { ms: 170, noise: 260, soft: 7, tone: 45, from: 190, to: 50 }],
+        1 => [Layer { ms: 30, noise: 50 }, Layer { ms: 220, noise: 220, soft: 14, tone: 30, from: 140, to: 45 }],
+        2 => [Layer { ms: 70, noise: 170, soft: 9, tone: 35, from: 160, to: 70 }],
+        3 => [Layer { ms: 45, noise: 45, soft: 2, tone: 12, from: 1900, to: 700 }],
+        4 => [Layer { ms: 120, noise: 90, soft: 2 }, Layer { ms: 900, noise: 620, soft: 34, tone: 70, from: 95, to: 25 }],
+        5 => [
+            Layer { ms: 35, noise: 40, soft: 2, tone: 18, from: 900, to: 500 }
+            Layer { at: 620, ms: 45, noise: 50, soft: 2, tone: 20, from: 600, to: 380 }
+            Layer { at: 1180, ms: 40, noise: 60, soft: 2, tone: 22, from: 1200, to: 700 }
+        ],
+        6 => [Layer { ms: 25, noise: 25, soft: 2, tone: 25, from: 1500, to: 1100 }],
+        7 => [Layer { ms: 130, noise: 60, soft: 6 }],
+        8 => [Layer { ms: 160, noise: 130, soft: 10, tone: 55, from: 240, to: 90 }],
+        9 => [Layer { ms: 60, tone: 30, from: 520, to: 520 }, Layer { at: 60, ms: 110, tone: 30, from: 780, to: 780 }],
+        10 => [Layer { ms: 60, noise: 80, soft: 2 }, Layer { ms: 240, noise: 200, soft: 9 }],
+        11 => [Layer { ms: 190, noise: 210, soft: 13, tone: 45, from: 130, to: 45 }],
+        12 => [Layer { ms: 35, noise: 130 }, Layer { ms: 210, noise: 270, soft: 6, tone: 50, from: 230, to: 55 }],
+        13 => [Layer { ms: 50, noise: 140 }, Layer { ms: 320, noise: 380, soft: 11, tone: 70, from: 150, to: 38 }],
+        14 => [Layer { ms: 60, noise: 120 }, Layer { ms: 300, noise: 420, soft: 15, tone: 60, from: 120, to: 35 }, Layer { at: 380, ms: 45, noise: 50, soft: 2, tone: 18, from: 700, to: 420 }, Layer { at: 520, ms: 45, noise: 55, soft: 2, tone: 18, from: 900, to: 560 }],
+        15 => [Layer { ms: 90, noise: 110, soft: 6, tone: 18, from: 210, to: 90 }, Layer { at: 20, ms: 35, noise: 22, soft: 2, tone: 10, from: 1500, to: 900 }],
+        16 => [Layer { ms: 30, noise: 45, soft: 2, tone: 30, from: 700, to: 300 }, Layer { at: 45, ms: 50, noise: 30, soft: 3, tone: 22, from: 420, to: 260 }],
+        17 => [Layer { at: 150, ms: 50, noise: 55, soft: 2, tone: 20, from: 700, to: 400 }, Layer { at: 560, ms: 55, noise: 65, soft: 2, tone: 24, from: 1100, to: 650 }],
+        18 => [Layer { at: 90, ms: 50, noise: 45, soft: 3, tone: 22, from: 520, to: 340 }],
+        19 => [Layer { ms: 40, noise: 32, soft: 3, tone: 14, from: 800, to: 520 }, Layer { at: 420, ms: 45, noise: 42, soft: 2, tone: 16, from: 900, to: 600 }],
+        20 => [Layer { ms: 120, noise: 50, soft: 7 }, Layer { at: 110, ms: 35, noise: 34, soft: 2, tone: 14, from: 900, to: 600 }],
+        21 => [Layer { ms: 40, noise: 60, soft: 2 }, Layer { ms: 130, tone: 34, from: 1250, to: 950 }],
+        _ => [],
+    }
+}
+
+/// Writes sound `id` as little-endian samples. Returns the bytes needed, or 0 for an unknown id.
+pub fn write(id: u32, mut out: [u8]) -> u64 {
+    let mixed: Vec<i32> = []
+    let seed: u64 = 90 + id.to_u64()
+    for l in layers(id) {
+        mix_in(mut mixed, l, seed)
+        seed += 100
+    }
+    let need = mixed.len() * 2
+    if out.len() < need { return need }
+    for i in 0..mixed.len() {
+        let v = tc.math.clamp(mixed[i], -32000, 32000).to_u32()
+        out[i * 2] = (v & 255).to_u8()
+        out[i * 2 + 1] = (v >> 8 & 255).to_u8()
+    }
+    need
+}

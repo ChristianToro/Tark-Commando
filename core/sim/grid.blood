@@ -1,0 +1,191 @@
+/// The tile map: what blocks feet, what blocks bullets, and what breaks.
+namespace tc.sim
+
+/// Tile edge in pixels and in 1/256 px.
+pub const TILE_PX: i32 = 16
+pub const TILE: i32 = 4096
+
+pub const T_GRAVEL: u8 = 0
+pub const T_CONCRETE: u8 = 1
+pub const T_RAIL: u8 = 2
+pub const T_RUBBLE: u8 = 3
+pub const T_EXIT: u8 = 4
+/// Every tile from here on blocks movement.
+pub const T_WALL: u8 = 5
+pub const T_BOX_RED: u8 = 6
+pub const T_BOX_BLUE: u8 = 7
+pub const T_CRATE: u8 = 8
+pub const T_SANDBAG: u8 = 9
+pub const T_GATE: u8 = 10
+pub const T_FENCE: u8 = 11
+
+pub struct Grid {
+    pub w: i32
+    pub h: i32
+    pub tiles: Vec<u8>
+    pub hp: Vec<i32>
+}
+
+@derive(Copy)
+pub enum Block { Feet, Shot, Sight }
+
+pub fn tile_hp(t: u8) -> i32 {
+    if t == T_CRATE { 90 } else if t == T_SANDBAG { 220 } else if t == T_GATE { 100 } else { 0 }
+}
+
+/// Tiles off the map are walls.
+pub fn Grid.at(g: Grid, tx: i32, ty: i32) -> u8 {
+    if tx < 0 || ty < 0 || tx >= g.w || ty >= g.h { return T_WALL }
+    g.tiles[(ty * g.w + tx).to_u64()]
+}
+
+pub fn Grid.blocks(g: Grid, tx: i32, ty: i32, what: Block) -> bool {
+    let t = g.at(tx, ty)
+    if t < T_WALL { return false }
+    match what {
+        .Feet => true,
+        .Shot => t != T_FENCE,
+        .Sight => t != T_FENCE && t != T_SANDBAG,
+    }
+}
+
+/// Whether a square body of half-width `half` centred on (x, y) touches a solid tile.
+pub fn Grid.hits_body(g: Grid, x: i32, y: i32, half: i32) -> bool {
+    if x < half || y < half { return true }
+    for ty in (y - half) / TILE..=(y + half) / TILE {
+        for tx in (x - half) / TILE..=(x + half) / TILE {
+            if g.blocks(tx, ty, .Feet) { return true }
+        }
+    }
+    false
+}
+
+/// Damages a breakable tile, returning true if it broke. Gates only take explosive damage.
+pub fn Grid.damage(mut g: Grid, tx: i32, ty: i32, amount: i32, explosive: bool) -> bool {
+    let t = g.at(tx, ty)
+    if tile_hp(t) == 0 || (t == T_GATE && !explosive) { return false }
+    let i = (ty * g.w + tx).to_u64()
+    g.hp[i] -= amount
+    if g.hp[i] > 0 { return false }
+    g.hp[i] = 0
+    g.tiles[i] = T_RUBBLE
+    true
+}
+
+/// Where a straight line stops.
+@derive(Copy)
+pub struct Trace {
+    /// Distance travelled, at most the range asked for.
+    pub dist: i32
+    pub hit: bool
+    pub tx: i32
+    pub ty: i32
+}
+
+priv const TRACE_STEP: i32 = 512
+/// A shot starting this close to sandbags goes over them, so they work as cover to fire from.
+priv const OVER_SANDBAG: i32 = 26 * 256
+
+/// Walks from (x, y) along `v` for up to `range`.
+pub fn Grid.trace(g: Grid, x: i32, y: i32, v: tc.math.Vec2, range: i32, what: Block, travelled: i32) -> Trace {
+    let d: i32 = 0
+    while d < range {
+        d = std.num.min(d + TRACE_STEP, range)
+        let px = x + tc.math.along(v.x, d)
+        let py = y + tc.math.along(v.y, d)
+        if px < 0 || py < 0 { return Trace { dist: d, hit: true, tx: -1, ty: -1 } }
+        let tx = px / TILE
+        let ty = py / TILE
+        if g.blocks(tx, ty, what) {
+            let over = what is .Shot && g.at(tx, ty) == T_SANDBAG && travelled + d < OVER_SANDBAG
+            if !over { return Trace { dist: d, hit: true, tx, ty } }
+        }
+    }
+    Trace { dist: range, hit: false, tx: 0, ty: 0 }
+}
+
+pub fn Grid.sees(g: Grid, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let v = tc.math.direction(x1 - x0, y1 - y0)
+    !g.trace(x0, y0, v, tc.math.length(x1 - x0, y1 - y0), .Sight, 0).hit
+}
+
+/// A parsed map: the grid plus where things start, in 1/256 px.
+pub struct Level {
+    pub grid: Grid
+    pub player: tc.math.Vec2
+    pub strays: Vec<Spawn>
+    pub pickups: Vec<Pickup>
+}
+
+@derive(Copy)
+pub struct Spawn {
+    pub x: i32
+    pub y: i32
+    /// Wears plates that pistol rounds rarely get through.
+    pub plated: bool
+}
+
+@derive(Copy, Eq)
+pub enum PickupKind { Grenades, Medkit, Ammo, Vest }
+
+@derive(Copy)
+pub struct Pickup {
+    pub x: i32
+    pub y: i32
+    pub kind: PickupKind
+}
+
+pub fn tile_center(t: i32) -> i32 { t * TILE + TILE / 2 }
+
+priv fn tile_of(c: u8) -> Option<u8> {
+    match c {
+        '.' => .Some(T_GRAVEL),
+        ',' => .Some(T_CONCRETE),
+        '=' => .Some(T_RAIL),
+        'E' => .Some(T_EXIT),
+        '#' => .Some(T_WALL),
+        'r' => .Some(T_BOX_RED),
+        'b' => .Some(T_BOX_BLUE),
+        'x' => .Some(T_CRATE),
+        's' => .Some(T_SANDBAG),
+        'f' => .Some(T_FENCE),
+        'G' => .Some(T_GATE),
+        _ => .None,
+    }
+}
+
+/// Reads an ASCII map. A spawn letter stands on the same ground as the tile to its left.
+pub fn Level.parse(text: str) -> Level {
+    let tiles: Vec<u8> = []
+    let hp: Vec<i32> = []
+    let strays: Vec<Spawn> = []
+    let pickups: Vec<Pickup> = []
+    let player = tc.math.Vec2 { x: 0, y: 0 }
+    let w: i32 = 0
+    let h: i32 = 0
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        w = line.len().to_i32()
+        let ground = T_GRAVEL
+        for i in 0..line.len() {
+            let c = line.byte(i)
+            let x = tile_center(i.to_i32())
+            let y = tile_center(h)
+            let t = match tile_of(c) {
+                .Some(known) => known,
+                .None => ground,
+            }
+            if c == 'P' { player = tc.math.Vec2 { x, y } }
+            if c == 'S' || c == 'A' { strays.push(Spawn { x, y, plated: c == 'A' }) }
+            if c == 'g' { pickups.push(Pickup { x, y, kind: .Grenades }) }
+            if c == 'm' { pickups.push(Pickup { x, y, kind: .Medkit }) }
+            if c == 'a' { pickups.push(Pickup { x, y, kind: .Ammo }) }
+            if c == 'v' { pickups.push(Pickup { x, y, kind: .Vest }) }
+            tiles.push(t)
+            hp.push(tile_hp(t))
+            ground = if t < T_WALL { t } else { T_GRAVEL }
+        }
+        h += 1
+    }
+    Level { grid: Grid { w, h, tiles, hp }, player, strays, pickups }
+}

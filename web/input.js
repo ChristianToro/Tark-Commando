@@ -1,0 +1,53 @@
+// Turns keyboard and mouse into the buttons and aim the game expects. Bits match core/sim/world.blood.
+const FIRE = 32;
+const GRENADE = 64;
+const AIM = 2048;
+const KEYS = {
+  KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8,
+  ShiftLeft: 16, ShiftRight: 16, Space: GRENADE, KeyG: GRENADE, KeyR: 128, Enter: 256,
+  KeyB: 512, KeyT: 1024, KeyV: 4096, KeyX: 8192,
+  // Guns 1 to 6, as a number in bits 14 to 16.
+  Digit1: 1 << 14, Digit2: 2 << 14, Digit3: 3 << 14, Digit4: 4 << 14, Digit5: 5 << 14, Digit6: 6 << 14,
+};
+const MOUSE = { 0: FIRE, 1: GRENADE, 2: AIM };
+
+export class Input {
+  constructor(canvas) {
+    this.held = new Map();
+    this.tapped = 0;
+    this.aimX = canvas.width * 128;
+    this.aimY = canvas.height * 64;
+    const press = (name, bit) => {
+      this.held.set(name, bit);
+      this.tapped |= bit;
+    };
+    addEventListener('keydown', (e) => {
+      if (!(e.code in KEYS) || e.ctrlKey || e.metaKey || e.altKey) return;
+      e.preventDefault();
+      if (!e.repeat) press(e.code, KEYS[e.code]);
+    });
+    addEventListener('keyup', (e) => this.held.delete(e.code));
+    addEventListener('mousedown', (e) => {
+      if (!(e.button in MOUSE)) return;
+      e.preventDefault();
+      press(`mouse${e.button}`, MOUSE[e.button]);
+    });
+    addEventListener('mouseup', (e) => this.held.delete(`mouse${e.button}`));
+    addEventListener('contextmenu', (e) => e.preventDefault());
+    // Anything released while the window is unfocused never reports it.
+    addEventListener('blur', () => this.held.clear());
+    addEventListener('mousemove', (e) => {
+      const r = canvas.getBoundingClientRect();
+      this.aimX = Math.round((e.clientX - r.left) / r.width * canvas.width * 256);
+      this.aimY = Math.round((e.clientY - r.top) / r.height * canvas.height * 256);
+    });
+  }
+
+  // The buttons for one tick. A tap shorter than a tick still counts once.
+  take() {
+    let bits = this.tapped;
+    this.tapped = 0;
+    for (const bit of this.held.values()) bits |= bit;
+    return bits;
+  }
+}

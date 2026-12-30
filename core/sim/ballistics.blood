@@ -1,0 +1,39 @@
+/// What happens when a round meets armour.
+namespace tc.sim
+
+/// Worn armour. Class 0 is none. It covers the whole body until hit zones arrive in M3.
+@derive(Copy, Eq, Show)
+pub struct Armour {
+    pub class: i32 = 0
+    pub left: i32 = 0
+    pub full: i32 = 1
+}
+
+pub fn Armour.vest() -> Armour { Armour { class: 2, left: 40, full: 40 } }
+pub fn Armour.plates() -> Armour { Armour { class: 3, left: 50, full: 50 } }
+pub fn Armour.stands(a: Armour) -> bool { a.class > 0 && a.left > 0 }
+
+/// The penetration it stops half the time. Damaged armour stops less.
+pub fn Armour.guard(a: Armour) -> i32 { if a.stands() { a.class * (600 + 400 * a.left / a.full) / 100 } else { 0 } }
+
+@derive(Copy, Eq, Show)
+pub struct Impact {
+    pub damage: i32
+    pub pierced: bool
+    pub armour: Armour
+}
+
+/// Rolls are 0..1024. For the same armour and roll, a round that differs only in having more
+/// penetration never does less damage and never leaves the armour in better shape.
+pub const ROLL: i32 = 1024
+
+pub fn strike(a: Armour, damage: i32, pen: i32, wear: i32, roll: i32) -> Impact {
+    if !a.stands() { return Impact { damage, pierced: true, armour: a } }
+    let edge = pen - a.guard()
+    let pierced = roll < ROLL / 2 + edge * 64
+    // A round that gets through loses some force; one that doesn't still bruises.
+    let percent: i32 = if pierced { tc.math.clamp(75 + edge, 70, 100) } else { tc.math.clamp(30 + edge, 12, 40) }
+    let after = a
+    after.left = std.num.max(a.left - std.num.max(wear * (pen + 20) / 40, 1), 0)
+    Impact { damage: std.num.max(damage * percent / 100, 1), pierced, armour: after }
+}
