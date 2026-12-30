@@ -66,6 +66,8 @@ export class Bags {
     }
     const exits = panel.exits.map((e) => `${e.open ? '+' : '-'} ${e.name}: ${e.note}\n    ${e.place}`).join('\n');
     const jobs = panel.jobs.map((j) => `${j.have >= j.count ? '+' : '-'} ${j.text}${j.count > 1 ? ` (${j.have})` : ''}${j.place && `\n    ${j.place}`}`).join('\n');
-    this.info.textContent = `Ways out\n${exits}${jobs && `\n\nQuests\n${jobs}`}\n\nCarrying ${panel.worth} (brought ${panel.brought})`;
+    this.info.replaceChildren();
+    element(this.info, 'ways', `Ways out\n${exits}\n\nCarrying ${panel.worth} (brought ${panel.brought})`);
+    if (jobs) element(this.info, 'jobs', `Quests\n${jobs}`);
   }
 }

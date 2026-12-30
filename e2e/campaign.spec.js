@@ -239,6 +239,26 @@ test('with the bags open, the cursor does not move the view', async ({ page }) =
   expect(await view()).toEqual(before);
 });
 
+test('the bag screen has room for every quest there can be at once', async ({ page }) => {
+  await enter(page, SEED, await advanced(SEED, 6));
+  await press(page, 'Quests');
+  const accept = page.locator('#bunker').getByRole('button', { name: 'Accept' });
+  for (let left = 4; left > 0; left--) {
+    await expect(accept).toHaveCount(left);
+    await accept.first().click();
+  }
+  await press(page, 'Go to Cordon Gate');
+  await page.keyboard.press('Tab');
+  const box = (selector) => page.locator(selector).boundingBox();
+  await expect(page.locator('#info .jobs')).toContainText('Bring 2 x');
+  const [ways, jobs, detail, bags] = [await box('#info .ways'), await box('#info .jobs'), await box('#detail'), await box('#carried')];
+  await page.screenshot({ path: 'test-results/bags-quests.png' });
+  expect(jobs.y).toBe(ways.y);
+  expect(jobs.x).toBeGreaterThanOrEqual(ways.x + ways.width);
+  expect(jobs.x + jobs.width).toBeLessThanOrEqual(bags.x);
+  expect(Math.max(ways.y + ways.height, jobs.y + jobs.height)).toBeLessThanOrEqual(detail.y);
+});
+
 test('maps open with the quests, and a note read in a raid is kept', async ({ page }) => {
   await enter(page, SEED, await advanced(SEED, 4));
   await page.evaluate(() => { window.tc.hold = true; });

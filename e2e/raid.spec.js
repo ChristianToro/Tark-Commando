@@ -262,6 +262,7 @@ test('bags: the figure shows what is worn and in hand, and the gun keys still wo
   await page.keyboard.up('KeyS');
   await page.keyboard.press('Tab');
   await expect(page.locator('#gear .avatar')).toBeVisible();
+  await expect(page.locator('#middle .title')).toHaveText('Loadout');
   await expect(page.locator('.slot.held')).toContainText('SMG');
   await expect(page.locator('.slot.vest')).toHaveText('No armour');
   await expect(page.locator('#detail')).toContainText('1-3 change gun');
