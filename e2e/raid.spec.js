@@ -237,7 +237,7 @@ test('bags: open, drag, send across, drop, and the raid goes on', async ({ page 
   const all = (await contents(page, 0)).length + (await contents(page, 1)).length;
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
-  await page.mouse.move(from.x - 250, from.y, { steps: 4 });
+  await page.mouse.move(60, from.y, { steps: 4 });
   await page.mouse.up();
   await expect.poll(async () => (await contents(page, 0)).length + (await contents(page, 1)).length).toBe(all - 1);
 
@@ -249,6 +249,40 @@ test('bags: open, drag, send across, drop, and the raid goes on', async ({ page 
   await expect(page.locator('#prompt')).toContainText('On the ground');
   await page.keyboard.press('KeyF');
   await expect.poll(async () => (await contents(page, 0)).length + (await contents(page, 1)).length).toBe(all);
+});
+
+test('bags: the figure shows what is worn and in hand, and the gun keys still work', async ({ page }) => {
+  await open(page);
+  // Down by the bottom wall, out of sight.
+  await page.keyboard.down('KeyS');
+  await page.waitForTimeout(700);
+  await page.keyboard.up('KeyS');
+  await page.keyboard.press('Tab');
+  await expect(page.locator('#gear .avatar')).toBeVisible();
+  await expect(page.locator('.slot.held')).toContainText('SMG');
+  await expect(page.locator('.slot.vest')).toHaveText('No armour');
+  await expect(page.locator('#detail')).toContainText('1-3 change gun');
+  // By key, then by clicking on it.
+  await page.keyboard.press('Digit4');
+  await expect(page.locator('.slot.held')).toContainText('Carbine');
+  await page.locator('[data-slot="0"]').click();
+  await expect(page.locator('.slot.held')).toContainText('Pistol');
+  await expect(page.locator('#gear .state')).toContainText('Magazine ?');
+  await page.keyboard.press('KeyT');
+  await expect(page.locator('#gear .state')).toContainText('Magazine full');
+  // R turns an item while one is being dragged, and only then reloads.
+  const at = await cell(page, 0, 0, 0);
+  await page.mouse.move(at.x, at.y);
+  await page.mouse.down();
+  await page.mouse.move(at.x + 20, at.y + 20, { steps: 3 });
+  await page.keyboard.press('KeyR');
+  await page.waitForTimeout(150);
+  expect(await page.evaluate(() => window.tc.game.frame()[19])).toBe(0);
+  await page.mouse.move(at.x, at.y);
+  await page.keyboard.press('KeyR');
+  await page.mouse.up();
+  await expect(page.locator('#bags')).toBeVisible();
+  await page.screenshot({ path: 'test-results/figure.png' });
 });
 
 test('pause stops the raid, and nothing pressed meanwhile counts', async ({ page }) => {
@@ -293,5 +327,6 @@ test('searching a container shows what is inside once it is done', async ({ page
   expect(seen.during).toContain('searching...');
   expect(seen.items).toBeGreaterThan(0);
   expect(seen.items).toBe(seen.listed);
+  await expect(page.locator('#gear .avatar')).toBeVisible();
   await page.screenshot({ path: 'test-results/searching.png' });
 });

@@ -20,7 +20,7 @@ This builds the game and serves it at <http://localhost:8080>. Set `PORT` to use
 | Aim down the sights | Hold right click |
 | Grenade | G, Space or middle click |
 | Reload, or clear a jam | R |
-| Pick a gun | 1 to 3 (1 to 6 in practice) |
+| Pick a gun | 1 to 3 (1 to 6 in practice), or click it on the bag screen |
 | Fire mode | B |
 | Next ammo type | V |
 | Check the magazine | T |
@@ -54,7 +54,7 @@ Get out through one of the striped exits and hold on there for three seconds. Th
 | Smuggler's truck | Below the warehouse, on the right | Costs goods worth 300 |
 | North gate | The top of the map | None, but it is the furthest |
 
-On the bag screen, click an item to send it across, drag to move it, press R while dragging to turn it, right-click to use it, wear it or take it in hand, and drag it off the bags to drop it. The raid doesn't stop while you look.
+On the bag screen, click an item to send it across, drag to move it, press R while dragging to turn it, right-click to use it, wear it or take it in hand, and drag it off the bags to drop it. The raid doesn't stop while you look. The figure in the middle shows what you are wearing and holding and where you are hurt: click a gun beside it to take it in hand, or drop a gun or armour on it. The keys for guns and healing work there too; only shooting, aiming and throwing wait until you close it.
 
 Tips:
 

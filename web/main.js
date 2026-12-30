@@ -4,7 +4,7 @@ import { Game } from './game.js';
 import { Hud } from './hud.js';
 import { Bunker, OP } from './bunker.js';
 import { BAG, Input } from './input.js';
-import { H, Renderer } from './render.js';
+import { H, HEADER, Renderer } from './render.js';
 import * as saves from './save.js';
 
 const TICK_MS = 1000 / 60;
@@ -37,7 +37,8 @@ async function boot() {
   const renderer = new Renderer(canvas, game.atlas());
   const audio = new Audio(game.sounds());
   const hud = new Hud(document, game.names());
-  const bags = new Bags(document, (cmd) => input.order(cmd));
+  const bags = new Bags(document, (cmd) => input.order(cmd), (gun) => input.tap(gun + 1 << 14));
+  input.claimed = (code) => code === 'KeyR' && bags.grids.drag !== null;
   const pause = document.getElementById('pause');
   const names = game.names();
   let inBunker = false;
@@ -48,7 +49,7 @@ async function boot() {
     inBunker = true;
     input.on = false;
     input.forget();
-    hud.report = null;
+    hud.clear();
     bags.draw(null);
     bunker.show(game.panel());
   }
@@ -114,7 +115,9 @@ async function boot() {
       if (from === game) keep();
       hud.draw(from.frame());
     }
-    bags.draw(open ? from.panel() : null);
+    // Copied, because the panel is written over the frame.
+    const kept = open ? Array.from(words.subarray(0, HEADER)) : null;
+    bags.draw(open ? from.panel() : null, kept, open ? hud.stateText(kept) : '');
     return phase;
   }
 

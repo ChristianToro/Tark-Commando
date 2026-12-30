@@ -41,8 +41,16 @@
   .item.lifted { opacity: .35; }
   .item.ghost { pointer-events: none; opacity: .85; z-index: 1; }
   .count { position: absolute; right: calc(1 * var(--px, 1px)); bottom: 0; font-size: calc(6 * var(--px, 1px)); }
-  .exits { font-size: calc(6 * var(--px, 1px)); }
-  #detail { position: absolute; left: 25%; right: 25%; bottom: 3%; text-align: center; font-size: calc(6 * var(--px, 1px)); }
+  #middle { position: absolute; left: 28%; width: 46%; top: 9%; font-size: calc(5.5 * var(--px, 1px)); }
+  #gear { display: flex; gap: calc(6 * var(--px, 1px)); background: #14160fd0; border: 1px solid #6c7060; padding: calc(4 * var(--px, 1px)); margin-bottom: calc(4 * var(--px, 1px)); }
+  .avatar { flex: none; width: calc(60 * var(--px, 1px)); height: calc(90 * var(--px, 1px)); }
+  .worn { flex: 1; min-width: 0; }
+  .slot { border: 1px solid #4a4d40; background: #24271f; padding: 0 calc(3 * var(--px, 1px)); margin-bottom: calc(1 * var(--px, 1px)); }
+  .slot[data-slot] { cursor: pointer; }
+  .slot[data-slot]:hover { border-color: #f0ead2; }
+  .slot.held { background: #6b5a35; }
+  #info { white-space: pre-wrap; }
+  #detail { position: absolute; left: 10%; right: 10%; bottom: 1%; text-align: center; font-size: calc(5 * var(--px, 1px)); }
   .item.gun { background: #565048; }
   .item.part { background: #3f6660; }
   .item.relic { background: #7a4a78; }
@@ -98,7 +106,7 @@ E search   F take all   Tab bags
 Esc pause</div>
   <div id="clock"></div>
   <div id="prompt"></div>
-  <div id="bags" hidden><div id="loot"></div><div id="carried"></div><div id="detail"></div></div>
+  <div id="bags" hidden><div id="loot"></div><div id="middle"><div id="gear"></div><div id="info"></div></div><div id="carried"></div><div id="detail"></div></div>
   <div id="bunker" hidden></div>
   <div id="message" hidden></div>
   <div id="pause" hidden>Paused

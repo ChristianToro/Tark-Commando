@@ -52,6 +52,21 @@ export class Hud {
     ].join('\n');
   }
 
+  // Nothing of the raid stays up in the bunker.
+  clear() {
+    this.report = null;
+    this.shown = '';
+    this.message.hidden = true;
+    this.clock.textContent = '';
+    this.prompt.textContent = '';
+  }
+
+  // For the bag screen, which lists the guns and the medicine itself.
+  stateText(words) {
+    const [, round, state, spare] = this.gunText(words).split('\n');
+    return [round, state, spare, ...this.woundLines(words)].join('\n');
+  }
+
   // Dying loses everything carried, so say what that was.
   reportLines(phase) {
     if (!this.report) return [];
@@ -82,6 +97,10 @@ export class Hud {
 
   bodyText(words) {
     const carried = MEDS.map((name, i) => [name, words[H.MEDS + i]]).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}`);
+    return [...this.woundLines(words), words[H.ARMOUR] > 0 && `Vest ${words[H.ARMOUR_LEFT]}%`, carried.join('  ') || 'No medicine'].filter(Boolean).join('\n');
+  }
+
+  woundLines(words) {
     const wounds = [
       words[H.HEAVY] && 'Heavy bleeding', words[H.LIGHT] && 'Bleeding', words[H.BROKEN] && 'Broken bone',
       words[H.PAIN] ? 'In pain' : words[H.RELIEF] > 0 && 'Painkillers working',
@@ -89,9 +108,7 @@ export class Hud {
     return [
       wounds.join(', '),
       words[H.TREAT] >= 0 && `H: ${MEDS[words[H.TREAT]].toLowerCase()}`,
-      words[H.ARMOUR] > 0 && `Vest ${words[H.ARMOUR_LEFT]}%`,
-      carried.join('  ') || 'No medicine',
-    ].filter(Boolean).join('\n');
+    ].filter(Boolean);
   }
 
   gunText(words) {

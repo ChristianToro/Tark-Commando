@@ -95,6 +95,28 @@ test "with the bags open, the cursor moves neither the camera nor the gun" {
     assert w.aim.x == 470 * PX
 }
 
+test "guns and wounds can be seen to with the bags open, and a search waits for that" {
+    let w = room(YARD)
+    hold(mut w, BTN_USE, 1)
+    hold(mut w, 0, 9)
+    let left = w.loots[0].search
+    hold(mut w, 4 << GUN_SHIFT, 1)
+    assert w.screen && w.rig.held == 3 && w.rig.action is .Draw
+    hold(mut w, 0, 10)
+    assert w.loots[0].search >= left - 1
+    hold(mut w, 0, 50)
+    assert w.rig.action is .Ready && w.loots[0].search < left - 1
+    w.rig.guns[3].mag.rounds.truncate(3)
+    hold(mut w, BTN_RELOAD, 1)
+    assert w.rig.action is .Swap
+    hold(mut w, 0, 120)
+    assert w.screen && w.rig.guns[3].mag.count() == 30
+    w.player.body.heavy = 1
+    hold(mut w, BTN_HEAL, 1)
+    hold(mut w, 0, 70)
+    assert w.screen && w.player.body.heavy == 0
+}
+
 test "a dead enemy can be searched, and gives up the armour it wore" {
     let w = room(["#####", "#.C.#", "#.P.#", "#####"])
     let n: i32 = 0

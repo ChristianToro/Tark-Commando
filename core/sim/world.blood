@@ -354,12 +354,15 @@ pub fn World.step(mut w: World, input: Input) {
 }
 
 priv fn World.step_player(mut w: World, held: u32, fresh: u32, cmd: u32) {
-    // With the bags open, everything but walking and closing them waits.
+    // With the bags open the mouse is busy, so shooting, aiming and throwing wait. Everything else
+    // done with the hands still works. A quick search without the bags takes both hands.
     let rummaging = w.rummage(fresh)
-    let buttons = if rummaging { held & MOVES } else { held }
-    let pressed = if rummaging { 0 } else { fresh }
+    let allowed: u32 = if !rummaging { 0xffff_ffff } else if w.screen { MOVES | HANDLING } else { MOVES }
+    let buttons = held & allowed
+    let pressed = fresh & allowed
     w.command(cmd)
-    let tending = w.tend(pressed) || rummaging
+    let treating = w.tend(pressed)
+    let tending = treating || rummaging
     let p = w.player
     let dx: i32 = (if buttons & BTN_RIGHT != 0 { 1 } else { 0 }) - (if buttons & BTN_LEFT != 0 { 1 } else { 0 })
     let dy: i32 = (if buttons & BTN_DOWN != 0 { 1 } else { 0 }) - (if buttons & BTN_UP != 0 { 1 } else { 0 })
@@ -397,7 +400,7 @@ priv fn World.step_player(mut w: World, held: u32, fresh: u32, cmd: u32) {
     }
     w.rig.sore = p.body.crippled(.Arms) || p.body.pain()
     // Medicine takes both hands.
-    let tell = w.rig.step(if tending { 0 } else { buttons }, if tending { 0 } else { pressed }, mut w.rng)
+    let tell = w.rig.step(if treating { 0 } else { buttons }, if treating { 0 } else { pressed }, mut w.rng)
     if tell.shot is .Some(round) { w.fire(round, moving) }
     w.handling_sounds(tell)
     if throwing { w.throw_grenade(std.num.min(tc.math.length(aim_dx, aim_dy), THROW_RANGE)) }
@@ -407,6 +410,8 @@ priv fn World.step_player(mut w: World, held: u32, fresh: u32, cmd: u32) {
 }
 
 priv const MOVES: u32 = 15
+/// Looking after guns and wounds.
+priv const HANDLING: u32 = BTN_RELOAD | BTN_MODE | BTN_CHECK | BTN_AMMO | BTN_KIT | BTN_HEAL | 7 << GUN_SHIFT
 
 /// Runs the medicine in hand, or starts on the most urgent wound. True while both hands are busy.
 priv fn World.tend(mut w: World, pressed: u32) -> bool {

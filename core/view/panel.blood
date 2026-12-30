@@ -6,6 +6,10 @@ namespace tc.view
 pub struct Panel {
     /// The bags that are open: chest rig, backpack, then whatever is being searched.
     pub bags: Vec<BagView>
+    /// The guns carried, which of them is in hand, and the armour worn.
+    pub guns: Vec<ItemView>
+    pub held: u64
+    pub armour: Option<ItemView>
     pub exits: Vec<ExitView>
     pub jobs: Vec<JobView>
     /// The worth of everything carried or worn, now and at the start.
@@ -195,5 +199,9 @@ pub fn panel(w: tc.sim.World) -> str {
     }
     let exits = [ExitView { name: e.name(), open: w.usable(e), note: exit_note(w, e), place: exit_place(w, e) } for e in tc.sim.WAYS]
     let jobs = [JobView { text: j.what.text(), have: j.have, count: j.what.count, place: if j.spot() is .Some(at) { way_to(w, at.x / tc.sim.TILE, at.y / tc.sim.TILE) } else { "" } } for j in w.jobs]
-    std.json.encode(Panel { bags, exits, jobs, worth: w.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills })
+    let flat = tc.meta.Spot { x: 0, y: 0 }
+    let guns: Vec<ItemView> = []
+    for g in w.rig.guns { guns.push(item_view(tc.meta.Item.of_gun(g.clone()), flat, false)) }
+    let armour = w.player.armour
+    std.json.encode(Panel { bags, guns, held: w.rig.held, armour: if armour.class == 0 { .None } else { .Some(item_view(tc.meta.Item.vest(armour), flat, false)) }, exits, jobs, worth: w.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills })
 }

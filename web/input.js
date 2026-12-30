@@ -17,6 +17,8 @@ export class Input {
   constructor(canvas) {
     // Off in the bunker, where keys and clicks belong to the page.
     this.on = true;
+    // A key the page wants for itself just now, such as R while turning an item.
+    this.claimed = () => false;
     this.held = new Map();
     this.tapped = 0;
     this.orders = [];
@@ -27,7 +29,7 @@ export class Input {
       this.tapped |= bit;
     };
     addEventListener('keydown', (e) => {
-      if (!this.on || !(e.code in KEYS) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!this.on || this.claimed(e.code) || !(e.code in KEYS) || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
       if (!e.repeat) press(e.code, KEYS[e.code]);
     });

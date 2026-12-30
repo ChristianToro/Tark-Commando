@@ -220,7 +220,8 @@ pub fn World.rummage(mut w: World, pressed: u32) -> bool {
     if w.open is .Some(i) {
         if !w.can_reach(i) {
             w.let_go()
-        } else if w.loots[i].search > 0 {
+        } else if w.loots[i].search > 0 && w.rig.action is .Ready && w.player.using.is_none() {
+            // Searching waits while the hands are busy with something else.
             w.loots[i].search -= 1
             if w.loots[i].search == 0 { w.trade_places(i) }
         }

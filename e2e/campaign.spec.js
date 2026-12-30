@@ -55,6 +55,7 @@ test('a quest: accept, raid, extract, hand in, reward, reload', async ({ page })
 
   await page.evaluate(() => window.tc.step(256, 0, 0, 0));
   await expect(page.locator('#bunker')).toBeVisible();
+  await expect(page.locator('#message')).toBeHidden();
   await expect(page.locator('#bunker')).toContainText('You made it out');
   await press(page, 'Quests');
   await press(page, 'Hand in');
@@ -85,6 +86,26 @@ test('leaving mid-raid loses what was carried, and a pistol is lent', async ({ p
   await page.keyboard.press('KeyX');
   await page.waitForTimeout(1200);
   await expect(page.locator('#gun')).not.toContainText('red dot');
+});
+
+test('dying: the report goes away with a click, and the bunker can be used', async ({ page }) => {
+  await enter(page);
+  await page.evaluate(() => { window.tc.hold = true; });
+  await press(page, 'Go to Freight Yard');
+  const phase = await page.evaluate(() => {
+    for (let t = 0; t < 20000 && window.tc.paint(window.tc.game) === 0; t++) window.tc.step(t % 90 < 60 ? 1 : t % 180 < 90 ? 4 : 8, 240 * 256, 0, 0);
+    for (let t = 0; t < 60; t++) window.tc.step(0, 0, 0, 0);
+    return window.tc.paint(window.tc.game);
+  });
+  expect(phase).toBe(1);
+  await expect(page.locator('#message')).toContainText('You died');
+  await page.evaluate(() => window.tc.step(256, 0, 0, 0));
+  await expect(page.locator('#message')).toBeHidden();
+  await expect(page.locator('#bunker')).toContainText('You died out there');
+  await press(page, 'Traders');
+  await press(page, 'Osk');
+  await expect(page.locator('.offers')).toContainText('Pistol');
+  await page.screenshot({ path: 'test-results/bunker-after-death.png' });
 });
 
 test('a crash mid-raid gives back what was carried in', async ({ context }) => {
