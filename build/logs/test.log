@@ -1,8 +1,0 @@
-query-v2 test scope=workspace
-tc.bot.the bot can fight its way through (depth 0, Direct) native
-  pass cases=8
-tc.sim.nothing ever ends up inside a wall (depth 0, Direct) native
-  pass cases=8
-tc.sim.same seed and inputs give the same hash (depth 0, Direct) native
-  pass cases=8
-ok listed=0 picked=22 executed=2 passed=22 failed=0 skipped=0 refused=0 cached=20
