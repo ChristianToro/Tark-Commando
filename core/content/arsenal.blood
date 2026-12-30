@@ -113,19 +113,21 @@ pub struct GunInfo {
     /// Ticks between shots.
     pub cadence: i32
     pub stats: Stats
+    /// Chances of hitting the head, thorax, stomach, arms and legs, before aim is counted.
+    pub zones: [i32; 5]
     /// Loaded one shell at a time instead of by magazine.
     pub tube: bool = false
 }
 
 pub fn GunKind.info(k: GunKind) -> GunInfo {
     match k {
-        .Pistol => GunInfo { calibre: .Nine, cadence: 9, stats: Stats { spread: 6, hip: 10, recoil: 20, ergonomics: 88, range: 300, noise: 150, capacity: 15, reload: 65, zoom: 110 } },
+        .Pistol => GunInfo { calibre: .Nine, cadence: 9, zones: [12, 40, 20, 14, 14], stats: Stats { spread: 6, hip: 10, recoil: 20, ergonomics: 88, range: 300, noise: 150, capacity: 15, reload: 65, zoom: 110 } },
         // The gun the M1 playtest approved: from the hip it must keep feeling the same.
-        .Smg => GunInfo { calibre: .Nine, cadence: 6, stats: Stats { spread: 4, hip: 6, recoil: 13, ergonomics: 74, range: 340, noise: 170, capacity: 30, reload: 80, zoom: 115 } },
-        .Shotgun => GunInfo { calibre: .Twelve, cadence: 40, stats: Stats { spread: 8, hip: 10, recoil: 45, ergonomics: 58, range: 240, noise: 220, capacity: 6, reload: 28, zoom: 110 }, tube: true },
-        .Carbine => GunInfo { calibre: .Five, cadence: 5, stats: Stats { spread: 3, hip: 18, recoil: 15, ergonomics: 62, range: 400, noise: 210, capacity: 30, reload: 90, zoom: 125 } },
-        .Battle => GunInfo { calibre: .Seven, cadence: 8, stats: Stats { spread: 3, hip: 26, recoil: 27, ergonomics: 48, range: 460, noise: 250, capacity: 20, reload: 105, zoom: 130 } },
-        .Marksman => GunInfo { calibre: .Seven, cadence: 24, stats: Stats { spread: 1, hip: 40, recoil: 45, ergonomics: 38, range: 560, noise: 260, capacity: 10, reload: 115, zoom: 145 } },
+        .Smg => GunInfo { calibre: .Nine, cadence: 6, zones: [10, 40, 20, 16, 14], stats: Stats { spread: 4, hip: 6, recoil: 13, ergonomics: 74, range: 340, noise: 170, capacity: 30, reload: 80, zoom: 115 } },
+        .Shotgun => GunInfo { calibre: .Twelve, cadence: 40, zones: [6, 36, 28, 15, 15], stats: Stats { spread: 8, hip: 10, recoil: 45, ergonomics: 58, range: 240, noise: 220, capacity: 6, reload: 28, zoom: 110 }, tube: true },
+        .Carbine => GunInfo { calibre: .Five, cadence: 5, zones: [11, 45, 18, 14, 12], stats: Stats { spread: 3, hip: 18, recoil: 15, ergonomics: 62, range: 400, noise: 210, capacity: 30, reload: 90, zoom: 125 } },
+        .Battle => GunInfo { calibre: .Seven, cadence: 8, zones: [11, 47, 18, 12, 12], stats: Stats { spread: 3, hip: 26, recoil: 27, ergonomics: 48, range: 460, noise: 250, capacity: 20, reload: 105, zoom: 130 } },
+        .Marksman => GunInfo { calibre: .Seven, cadence: 24, zones: [20, 48, 14, 10, 8], stats: Stats { spread: 1, hip: 40, recoil: 45, ergonomics: 38, range: 560, noise: 260, capacity: 10, reload: 115, zoom: 145 } },
     }
 }
 

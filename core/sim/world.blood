@@ -1,4 +1,4 @@
-/// The raid: one player pushing up a map of strays. One call to `step` is 1/60 s.
+/// The raid: one player pushing up a map of enemies. One call to `step` is 1/60 s.
 namespace tc.sim
 
 pub const VIEW_W: i32 = 480
@@ -21,6 +21,8 @@ pub const BTN_AMMO: u32 = 4096
 pub const BTN_KIT: u32 = 8192
 /// Three bits from here: 1..6 picks a gun, 0 keeps the one in hand.
 pub const GUN_SHIFT: u32 = 14
+/// Treat the most urgent wound.
+pub const BTN_HEAL: u32 = 131072
 
 /// Bytes in one recorded input: buttons, aim x, aim y (little-endian 32-bit each).
 pub const INPUT_BYTES: u64 = 12
@@ -32,7 +34,6 @@ priv const WALK: i32 = 420
 priv const SPRINT: i32 = 680
 priv const ACCEL: i32 = 90
 priv const FRICTION: i32 = 110
-priv const PLAYER_HP: i32 = 100
 priv const HIT_RADIUS: i32 = 7 * PX
 
 /// Percent of walking speed lost with the sights fully up.
@@ -47,16 +48,15 @@ priv const FUSE_AFTER_LANDING: i32 = 10
 priv const BLAST_RADIUS: i32 = 46 * PX
 priv const BLAST_DAMAGE: i32 = 150
 
-priv const STRAY_HP: i32 = 60
-priv const STRAY_WALK: i32 = 190
-priv const STRAY_RUN: i32 = 330
-priv const STRAY_SIGHT: i32 = 215 * PX
+/// Speed kept, in percent, on bad legs and while using medicine.
+priv const LIMP: i32 = 60
+priv const TENDING: i32 = 55
+priv const SPRINT_HEARD: i32 = 100 * PX
+priv const SPRINT_STEP: u64 = 20
+
 priv const BLAST_HEARD: i32 = 255 * PX
-priv const STRAY_NEAR: i32 = 105 * PX
-priv const STRAY_ACTIVE: i32 = 380 * PX
-/// What strays load: weak enough that five hits kill an unarmoured player.
-pub const STRAY_ROUND: tc.content.Round = .NineScrap
-priv const BULLET_SPEED: i32 = 1500
+/// Enemies further away than this, on either axis, wait.
+priv const FOE_ACTIVE: i32 = 380 * PX
 priv const BULLET_LIFE: i32 = 60
 
 /// How long after dying or getting out before a button restarts the raid.
@@ -79,7 +79,11 @@ pub struct Player {
     pub vx: i32 = 0
     pub vy: i32 = 0
     pub aim: tc.math.Vec2
-    pub hp: i32 = PLAYER_HP
+    pub body: Body
+    pub pouch: Pouch = Pouch {}
+    /// The medicine in hand, and ticks until it works.
+    pub using: Option<Med> = .None
+    pub use_timer: i32 = 0
     pub hurt: i32 = 0
     pub walked: i32 = 0
     pub armour: Armour = Armour {}
@@ -87,22 +91,44 @@ pub struct Player {
     pub throw_wait: i32 = 0
 }
 
+/// What an enemy is doing. Search is looking round the last place it knew of.
 @derive(Copy, Eq, Show)
-pub enum Mood { Idle, Advance, Aim, Burst, Flee, Dead }
+pub enum Mood { Patrol, Investigate, Search, Engage, Aim, Burst, Cover, Flank, Flee, Dead }
 
 @derive(Copy)
-pub struct Stray {
+pub struct Foe {
+    pub kind: tc.content.FoeKind
     pub x: i32
     pub y: i32
     pub face: tc.math.Vec2
+    /// The direction it is moving in.
     pub go: tc.math.Vec2
-    pub hp: i32 = STRAY_HP
-    pub mood: Mood = .Idle
+    pub body: Body
+    pub mood: Mood = .Patrol
     pub timer: i32
     pub shots: i32 = 0
     pub hurt: i32 = 0
     pub walked: i32 = 0
     pub armour: Armour = Armour {}
+    /// Where it last saw or heard the player.
+    pub known: tc.math.Vec2
+    /// Where it is walking to, and the way there.
+    pub goal: tc.math.Vec2
+    pub route: Route = Route {}
+    pub stuck: i32 = 0
+    pub strolling: bool = false
+}
+
+pub fn Foe.spawn(s: Spawn, timer: i32) -> Foe {
+    let down = tc.math.Vec2 { x: 0, y: tc.math.UNIT }
+    let at = tc.math.Vec2 { x: s.x, y: s.y }
+    let armour = match s.kind {
+        .Stray => if s.plated { Armour.plates() } else { Armour {} },
+        .Raider => Armour.vest(),
+        .Custodian => Armour.heavy(),
+        .Marksman | .Nest => Armour {},
+    }
+    Foe { kind: s.kind, x: s.x, y: s.y, face: down, go: down, body: Body.of(s.kind.info().body), timer, armour, known: at, goal: at }
 }
 
 /// An enemy round in flight. Slow enough to see and sidestep.
@@ -111,6 +137,8 @@ pub struct Bullet {
     pub x: i32
     pub y: i32
     pub v: tc.math.Vec2
+    pub speed: i32
+    pub by: tc.content.FoeKind
     pub travelled: i32 = 0
     pub life: i32 = BULLET_LIFE
 }
@@ -136,10 +164,11 @@ pub struct World {
     pub grid: Grid
     pub player: Player
     pub rig: Rig
-    pub strays: Vec<Stray>
+    pub foes: Vec<Foe>
     pub bullets: Vec<Bullet>
     pub grenades: Vec<Grenade>
     pub pickups: Vec<Pickup>
+    pub nav: Nav
     /// Sparks, smoke, sound cues. Never read by the rules, so it is left out of the hash.
     pub fx: Fx
 }
@@ -147,11 +176,8 @@ pub struct World {
 pub fn World.new(seed: u64) -> World {
     let level = Level.parse(tc.content.FREIGHT_YARD)
     let rng = std.rand.seeded(seed)
-    let strays: Vec<Stray> = Vec.with_capacity<Stray>(level.strays.len())
-    for s in level.strays {
-        let down = tc.math.Vec2 { x: 0, y: tc.math.UNIT }
-        strays.push(Stray { x: s.x, y: s.y, face: down, go: down, timer: rng.range_i32(30, 150), armour: if s.plated { Armour.plates() } else { Armour {} } })
-    }
+    let foes: Vec<Foe> = Vec.with_capacity<Foe>(level.foes.len())
+    for s in level.foes { foes.push(Foe.spawn(s, rng.range_i32(30, 150))) }
     let start = level.player
     let w = World {
         seed
@@ -163,16 +189,37 @@ pub fn World.new(seed: u64) -> World {
         prev_buttons: 0
         cam: tc.math.Vec2 { x: 0, y: 0 }
         aim: tc.math.Vec2 { x: VIEW_W * PX / 2, y: VIEW_H * PX / 4 }
+        nav: Nav.new(level.grid.tiles.len())
         grid: level.grid
-        player: Player { x: start.x, y: start.y, aim: tc.math.Vec2 { x: 0, y: -tc.math.UNIT } }
+        player: Player { x: start.x, y: start.y, body: Body.player(), aim: tc.math.Vec2 { x: 0, y: -tc.math.UNIT } }
         rig: Rig.sampler()
-        strays
+        foes
         bullets: Vec.with_capacity<Bullet>(64)
         grenades: Vec.with_capacity<Grenade>(8)
         pickups: level.pickups
         fx: Fx.new(seed)
     }
     w.cam = w.camera_goal()
+    w
+}
+
+/// A stress test: `n` alerted enemies of every kind around a player who can't be killed.
+pub fn World.crowd(seed: u64, n: u64) -> World {
+    let w = World.new(seed)
+    w.foes.clear()
+    w.player.body.hp = [1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000]
+    w.player.body.full = w.player.body.hp
+    let tries: u64 = 0
+    while w.foes.len() < n && tries < 100_000 {
+        tries += 1
+        let x = w.player.x + w.rng.range_i32(-14, 15) * TILE
+        let y = w.player.y - w.rng.range_i32(3, 22) * TILE
+        if x < 0 || y < 0 || w.grid.hits_body(x, y, BODY_HALF) { continue }
+        let f = Foe.spawn(Spawn { x, y, kind: tc.content.FOES[w.foes.len() % 5], plated: false }, 1)
+        f.mood = .Investigate
+        f.goal = tc.math.Vec2 { x: w.player.x, y: w.player.y }
+        w.foes.push(f)
+    }
     w
 }
 
@@ -231,7 +278,7 @@ pub fn World.step(mut w: World, input: Input) {
     } else {
         w.step_player(input.buttons, pressed)
     }
-    w.step_strays()
+    w.step_foes()
     w.step_bullets()
     w.step_grenades()
     w.move_camera()
@@ -239,20 +286,24 @@ pub fn World.step(mut w: World, input: Input) {
 }
 
 priv fn World.step_player(mut w: World, buttons: u32, pressed: u32) {
+    let tending = w.tend(pressed)
     let p = w.player
     let dx: i32 = (if buttons & BTN_RIGHT != 0 { 1 } else { 0 }) - (if buttons & BTN_LEFT != 0 { 1 } else { 0 })
     let dy: i32 = (if buttons & BTN_DOWN != 0 { 1 } else { 0 }) - (if buttons & BTN_UP != 0 { 1 } else { 0 })
     let moving = dx != 0 || dy != 0
     let firing = buttons & BTN_FIRE != 0
     // Shooting always wins over sprinting: the gun never ignores the trigger.
-    let sprinting = buttons & BTN_SPRINT != 0 && moving && !firing && buttons & BTN_AIM == 0
+    let sprinting = buttons & BTN_SPRINT != 0 && moving && !firing && buttons & BTN_AIM == 0 && !tending && !p.body.pain()
     let speed: i32 = if sprinting { SPRINT } else { WALK - WALK * AIM_SLOWS / 100 * w.rig.aim / AIMED }
+    if tending { speed = speed * TENDING / 100 }
+    if p.body.crippled(.Legs) && p.body.relief == 0 { speed = speed * LIMP / 100 }
     // 181/256 is 1/sqrt(2): diagonal movement is no faster than straight movement.
     let v: i32 = if dx != 0 && dy != 0 { speed * 181 / 256 } else { speed }
     p.vx = tc.math.approach(p.vx, dx * v, if dx != 0 { ACCEL } else { FRICTION })
     p.vy = tc.math.approach(p.vy, dy * v, if dy != 0 { ACCEL } else { FRICTION })
     let _ = slide(w.grid, mut p.x, mut p.y, p.vx, p.vy)
     if moving { p.walked += if sprinting { 2 } else { 1 } }
+    if sprinting && w.tick % SPRINT_STEP == 0 { w.make_noise(p.x, p.y, SPRINT_HEARD) }
 
     let aim_dx = w.cam.x + w.aim.x - p.x
     let aim_dy = w.cam.y + w.aim.y - p.y
@@ -261,18 +312,51 @@ priv fn World.step_player(mut w: World, buttons: u32, pressed: u32) {
 
     p.hurt = std.num.max(p.hurt - 1, 0)
     p.throw_wait = std.num.max(p.throw_wait - 1, 0)
+    p.body.step(w.tick)
     let throwing = pressed & BTN_GRENADE != 0 && p.throw_wait == 0 && p.grenades > 0
     if throwing {
         p.grenades -= 1
         p.throw_wait = THROW_EVERY
     }
     w.player = p
-    let tell = w.rig.step(buttons, pressed, mut w.rng)
+    if p.body.dead() {
+        w.fall()
+        return
+    }
+    w.rig.sore = p.body.crippled(.Arms) || p.body.pain()
+    // Medicine takes both hands.
+    let tell = w.rig.step(if tending { 0 } else { buttons }, if tending { 0 } else { pressed }, mut w.rng)
     if tell.shot is .Some(round) { w.fire(round, moving) }
     w.handling_sounds(tell)
     if throwing { w.throw_grenade(std.num.min(tc.math.length(aim_dx, aim_dy), THROW_RANGE)) }
     w.collect()
     if w.grid.at(w.player.x / TILE, w.player.y / TILE) == T_EXIT { w.end(.Out) }
+}
+
+/// Runs the medicine in hand, or starts on the most urgent wound. True while both hands are busy.
+priv fn World.tend(mut w: World, pressed: u32) -> bool {
+    if w.player.using is .Some(m) {
+        // Wanting to shoot always wins. Nothing is used up.
+        if pressed & (BTN_FIRE | BTN_GRENADE) != 0 {
+            w.player.using = .None
+            return false
+        }
+        w.player.use_timer -= 1
+        if w.player.use_timer <= 0 {
+            let _ = w.player.pouch.treat(m, mut w.player.body)
+            w.player.using = .None
+        }
+        return true
+    }
+    if pressed & BTN_HEAL == 0 || !(w.rig.action is .Ready) { return false }
+    let .Some(m) = w.player.pouch.choose(w.player.body) else {
+        w.fx.cue(.Empty, w.player.x, w.player.y, w.tick)
+        return false
+    }
+    w.player.using = .Some(m)
+    w.player.use_timer = m.ticks()
+    w.fx.cue(.Heal, w.player.x, w.player.y, w.tick)
+    true
 }
 
 pub fn World.end(mut w: World, phase: Phase) {
@@ -289,14 +373,22 @@ priv fn World.collect(mut w: World) {
         let near = tc.math.length(k.x - w.player.x, k.y - w.player.y) < 13 * PX
         let wanted = match k.kind {
             .Grenades => w.player.grenades < GRENADES_MAX,
-            .Medkit => w.player.hp < PLAYER_HP,
+            .Medkit => w.player.pouch.count[Med.Medkit.id()] < MED_MAX,
+            .Medicine => true,
             .Ammo => true,
             .Vest => w.player.armour.left < Armour.vest().left,
         }
         if near && wanted {
             match k.kind {
                 .Grenades => { w.player.grenades = std.num.min(w.player.grenades + 3, GRENADES_MAX) }
-                .Medkit => { w.player.hp = std.num.min(w.player.hp + 60, PLAYER_HP) }
+                .Medkit => {
+                    w.player.pouch.add(.Medkit, 1)
+                    w.player.pouch.add(.Bandage, 1)
+                }
+                .Medicine => {
+                    w.player.pouch.add(.Bandage, 2)
+                    for m in [Med.Tourniquet, .Splint, .Painkillers] { w.player.pouch.add(m, 1) }
+                }
                 .Ammo => w.rig.resupply(),
                 .Vest => { w.player.armour = Armour.vest() }
             }
@@ -337,23 +429,24 @@ priv fn World.fire(mut w: World, round: tc.content.Round, moving: bool) {
     let quiet = stats.noise < 120
     w.fx.cue(if quiet { .ShotQuiet } else { match gun { .Pistol | .Smg => .Shot, .Shotgun => .ShotShell, .Carbine => .ShotRifle, .Battle | .Marksman => .ShotHeavy } }, x, y, w.tick)
     w.fx.muzzle(x + tc.math.along(aim.x, MUZZLE), y + tc.math.along(aim.y, MUZZLE), aim, stats.recoil)
+    let steady = w.rig.steady(moving)
     for _ in 0..info.pellets {
         let v = if info.scatter > 0 { tc.math.nudge(aim, w.rng.range_i32(-info.scatter, info.scatter + 1)) } else { aim }
-        w.pellet(info, v, stats.range * PX)
+        w.pellet(info, v, stats.range * PX, gun.info().zones, steady)
     }
     w.rig.kick()
     w.make_noise(x, y, stats.noise * PX)
 }
 
 /// Instant, stopping at the first body or solid tile.
-priv fn World.pellet(mut w: World, info: tc.content.RoundInfo, v: tc.math.Vec2, range: i32) {
+priv fn World.pellet(mut w: World, info: tc.content.RoundInfo, v: tc.math.Vec2, range: i32, zones: [i32; 5], steady: i32) {
     let x = w.player.x
     let y = w.player.y
     let wall = w.grid.trace(x, y, v, range, .Shot, 0)
     let reach = wall.dist
     let target: Option<u64> = .None
-    for i in 0..w.strays.len() {
-        let s = w.strays[i]
+    for i in 0..w.foes.len() {
+        let s = w.foes[i]
         if s.mood is .Dead { continue }
         let rx = s.x - x
         let ry = s.y - y
@@ -370,7 +463,8 @@ priv fn World.pellet(mut w: World, info: tc.content.RoundInfo, v: tc.math.Vec2, 
     let hy = y + tc.math.along(v.y, reach)
     w.fx.tracer(x + tc.math.along(v.x, MUZZLE), y + tc.math.along(v.y, MUZZLE), hx, hy)
     if target is .Some(i) {
-        w.shoot_stray(i, info, v)
+        let odds = zone_weights(zones, steady, reach)
+        w.shoot_foe(i, info, v, zone_at(odds, w.rng.range_i32(0, weight_sum(odds))))
     } else if wall.hit {
         w.fx.sparks(hx, hy, v)
         w.fx.cue(.HitWall, hx, hy, w.tick)
@@ -379,8 +473,8 @@ priv fn World.pellet(mut w: World, info: tc.content.RoundInfo, v: tc.math.Vec2, 
 }
 
 /// Works out what armour does to a hit, and shows it.
-priv fn World.absorb(mut w: World, a: Armour, info: tc.content.RoundInfo, x: i32, y: i32, v: tc.math.Vec2) -> Impact {
-    if !a.stands() {
+priv fn World.absorb(mut w: World, a: Armour, zone: Zone, info: tc.content.RoundInfo, x: i32, y: i32, v: tc.math.Vec2) -> Impact {
+    if !a.covers(zone) {
         w.fx.blood(x, y, v)
         return Impact { damage: info.damage, pierced: true, armour: a }
     }
@@ -390,17 +484,23 @@ priv fn World.absorb(mut w: World, a: Armour, info: tc.content.RoundInfo, x: i32
     hit
 }
 
-pub fn World.shoot_stray(mut w: World, i: u64, info: tc.content.RoundInfo, v: tc.math.Vec2) {
-    let s = w.strays[i]
-    let hit = w.absorb(s.armour, info, s.x, s.y, v)
-    w.strays[i].armour = hit.armour
-    w.hurt_stray(i, hit.damage, v)
+pub fn World.shoot_foe(mut w: World, i: u64, info: tc.content.RoundInfo, v: tc.math.Vec2, zone: Zone) {
+    let s = w.foes[i]
+    let hit = w.absorb(s.armour, zone, info, s.x, s.y, v)
+    w.foes[i].armour = hit.armour
+    w.hurt_foe(i, zone, hit.damage, v)
 }
 
-pub fn World.shoot_player(mut w: World, v: tc.math.Vec2) {
-    let hit = w.absorb(w.player.armour, STRAY_ROUND.info(), w.player.x, w.player.y, v)
+/// A round from an enemy lands on the player, somewhere.
+pub fn World.shoot_player(mut w: World, by: tc.content.FoeKind, v: tc.math.Vec2) {
+    if !(w.phase is .Playing) { return }
+    let odds = by.info().zones
+    let zone = zone_at(odds, w.rng.range_i32(0, weight_sum(odds)))
+    let hit = w.absorb(w.player.armour, zone, by.info().round.info(), w.player.x, w.player.y, v)
     w.player.armour = hit.armour
-    w.hurt_player(hit.damage)
+    w.player.body.hurt(zone, hit.damage)
+    if hit.pierced { w.player.body.wound(zone, mut w.rng) }
+    w.flinch()
 }
 
 priv fn World.hit_tile(mut w: World, tx: i32, ty: i32, amount: i32, explosive: bool) {
@@ -439,15 +539,15 @@ pub fn World.explode(mut w: World, x: i32, y: i32) {
     w.fx.explosion(x, y)
     w.fx.cue(.Explosion, x, y, w.tick)
     // Bodies first, so cover that this blast breaks still protects from it.
-    for i in 0..w.strays.len() {
-        let s = w.strays[i]
+    for i in 0..w.foes.len() {
+        let s = w.foes[i]
         if s.mood is .Dead { continue }
         let hurt = w.blast_at(x, y, s.x, s.y)
-        if hurt > 0 { w.hurt_stray(i, hurt, tc.math.direction(s.x - x, s.y - y)) }
+        if hurt > 0 { w.hurt_foe(i, .Thorax, hurt * 5 / 6, tc.math.direction(s.x - x, s.y - y)) }
     }
     // Your own grenades hurt less, but they do hurt.
     let own = w.blast_at(x, y, w.player.x, w.player.y) / 2
-    if own > 0 { w.hurt_player(own) }
+    if own > 0 { w.blast_player(own) }
     for ty in (y - BLAST_RADIUS) / TILE..=(y + BLAST_RADIUS) / TILE {
         for tx in (x - BLAST_RADIUS) / TILE..=(x + BLAST_RADIUS) / TILE {
             if tc.math.length(tile_center(tx) - x, tile_center(ty) - y) < BLAST_RADIUS {
@@ -466,23 +566,34 @@ priv fn World.blast_at(w: World, x: i32, y: i32, tx: i32, ty: i32) -> i32 {
     if shield.hit { 0 } else { BLAST_DAMAGE - BLAST_DAMAGE * 2 / 3 * (d / PX) / (BLAST_RADIUS / PX) }
 }
 
-pub fn World.hurt_player(mut w: World, amount: i32) {
+/// A blast reaches every zone, legs worst.
+pub fn World.blast_player(mut w: World, amount: i32) {
     if !(w.phase is .Playing) { return }
-    w.player.hp = std.num.max(w.player.hp - amount, 0)
+    w.player.body.hurt(.Legs, amount / 2)
+    w.player.body.hurt(.Stomach, amount / 3)
+    for z in [Zone.Arms, .Head, .Thorax] { w.player.body.hurt(z, amount / 4) }
+    if amount > 30 { w.player.body.wound(.Legs, mut w.rng) }
+    w.flinch()
+}
+
+priv fn World.flinch(mut w: World) {
     w.player.hurt = 14
     w.fx.shake += 5
     w.fx.cue(.Hurt, w.player.x, w.player.y, w.tick)
-    if w.player.hp == 0 {
-        w.fx.blood(w.player.x, w.player.y, w.player.aim)
-        w.end(.Dead)
-    }
+    if w.player.body.dead() { w.fall() }
+}
+
+priv fn World.fall(mut w: World) {
+    w.player.using = .None
+    w.fx.blood(w.player.x, w.player.y, w.player.aim)
+    w.end(.Dead)
 }
 
 priv fn World.step_bullets(mut w: World) {
     let i: u64 = 0
     while i < w.bullets.len() {
         let b = w.bullets[i]
-        let wall = w.grid.trace(b.x, b.y, b.v, BULLET_SPEED, .Shot, b.travelled)
+        let wall = w.grid.trace(b.x, b.y, b.v, b.speed, .Shot, b.travelled)
         let rx = w.player.x - b.x
         let ry = w.player.y - b.y
         let near = rx.abs() < 64 * PX && ry.abs() < 64 * PX
@@ -494,10 +605,10 @@ priv fn World.step_bullets(mut w: World) {
         b.travelled += wall.dist
         b.life -= 1
         if hit {
-            w.shoot_player(b.v)
+            w.shoot_player(b.by, b.v)
         } else if wall.hit {
             w.fx.sparks(b.x, b.y, b.v)
-            w.hit_tile(wall.tx, wall.ty, STRAY_ROUND.info().damage, false)
+            w.hit_tile(wall.tx, wall.ty, b.by.info().round.info().damage, false)
         }
         if hit || wall.hit || b.life <= 0 {
             let _ = w.bullets.swap_remove(i) ?? b
@@ -530,18 +641,27 @@ pub fn World.hash(w: World) -> u64 {
     for v in [w.cam, w.aim, w.player.aim] { h = hash_vec(h, v) }
     h = w.rig.hash(h)
     let p = w.player
-    for v in [p.x, p.y, p.vx, p.vy, p.hp, p.hurt, p.walked, p.armour.class, p.armour.left, p.grenades, p.throw_wait] {
+    for v in [p.x, p.y, p.vx, p.vy, p.use_timer, p.hurt, p.walked, p.armour.class, p.armour.left, p.grenades, p.throw_wait] {
         h = tc.math.mix_i32(h, v)
     }
-    for s in w.strays {
-        h = hash_vec(hash_vec(h, s.face), s.go)
-        for v in [s.x, s.y, s.hp, s.timer, s.shots, s.hurt, s.walked, s.armour.class, s.armour.left] { h = tc.math.mix_i32(h, v) }
-        h = tc.math.mix(h, match s.mood { .Idle => 0, .Advance => 1, .Aim => 2, .Burst => 3, .Flee => 4, .Dead => 5 })
+    h = p.body.hash(h)
+    for i in 0..5 { h = tc.math.mix_i32(h, p.pouch.count[i]) }
+    h = tc.math.mix(h, match p.using { .Some(m) => m.id() + 1, .None => 0 })
+    for s in w.foes {
+        for v in [s.face, s.go, s.known, s.goal] { h = hash_vec(h, v) }
+        h = s.body.hash(h)
+        for i in 0..s.route.len { h = tc.math.mix_i32(h, s.route.tiles[i]) }
+        h = tc.math.mix(h, s.route.at)
+        for v in [s.kind.id(), s.stuck, if s.strolling { 1 } else { 0 }, s.x, s.y, s.timer, s.shots, s.hurt, s.walked, s.armour.class, s.armour.left] { h = tc.math.mix_i32(h, v) }
+        h = tc.math.mix(h, match s.mood {
+            .Patrol => 0, .Investigate => 1, .Search => 2, .Engage => 3, .Aim => 4,
+            .Burst => 5, .Cover => 6, .Flank => 7, .Flee => 8, .Dead => 9,
+        })
     }
     h = tc.math.mix(h, w.bullets.len())
     for b in w.bullets {
         h = hash_vec(h, b.v)
-        for v in [b.x, b.y, b.travelled, b.life] { h = tc.math.mix_i32(h, v) }
+        for v in [b.x, b.y, b.speed, b.by.id(), b.travelled, b.life] { h = tc.math.mix_i32(h, v) }
     }
     h = tc.math.mix(h, w.grenades.len())
     for g in w.grenades {

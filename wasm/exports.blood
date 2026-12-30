@@ -4,11 +4,13 @@ namespace tc.wasm
 
 priv const DEFAULT_SEED: u64 = 1
 
-/// Opens a world. Until saves exist (M5), `save` is empty or an 8-byte little-endian seed.
+/// Opens a world. Until saves exist (M5), `save` is empty or an 8-byte little-endian seed. Four more
+/// bytes ask for the stress test instead: that many enemies at once.
 @export("tc_open")
 pub fn tc_open(save: [u8]) -> u64 {
     let seed = if save.len() >= 8 { std.bytes.load_u64_le(save, 0) } else { DEFAULT_SEED }
-    std.hot.box_new<tc.sim.World>(tc.sim.World.new(seed))
+    let crowd: u32 = if save.len() >= 12 { std.bytes.load_u32_le(save, 8) } else { 0 }
+    std.hot.box_new<tc.sim.World>(if crowd > 0 { tc.sim.World.crowd(seed, std.num.min(crowd, 500).to_u64()) } else { tc.sim.World.new(seed) })
 }
 
 /// Steps one tick from a 12-byte input. Returns 1, or 0 for a bad handle or a short input.

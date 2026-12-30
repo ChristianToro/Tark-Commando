@@ -8,10 +8,10 @@ export default defineConfig({
   globalSetup: './chrome.js',
   workers: 4,
   fullyParallel: true,
-  // Timing waits for everything else to finish, so other tests can't skew it.
+  // Timing waits for everything else to finish and runs one at a time, so nothing can skew it.
   projects: [
     { name: 'functional', testIgnore: 'perf.spec.js' },
-    { name: 'perf', testMatch: 'perf.spec.js', dependencies: ['functional'] },
+    { name: 'perf', fullyParallel: false, testMatch: 'perf.spec.js', dependencies: ['functional'] },
   ],
   reporter: 'list',
   use: {

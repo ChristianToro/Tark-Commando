@@ -1,5 +1,5 @@
 // Draws a packed frame on the 480x270 canvas. The layout is documented in core/view/frame.blood.
-export const HEADER = 32;
+export const HEADER = 48;
 export const SPRITE = 4;
 export const LINE = 5;
 export const H = {
@@ -7,8 +7,11 @@ export const H = {
   HP: 10, MAGAZINE: 11, GRENADES: 12, KILLS: 13, HURT: 14, SPREAD: 15,
   GUN: 16, MODE: 17, ROUND: 18, ACTION: 19, PROGRESS: 20, JAMMED: 21, SPARES: 22, LOOSE: 23,
   ARMOUR: 24, ARMOUR_LEFT: 25, CONDITION: 26, KIT: 27, SIGHTS: 28, PREFER: 29,
+  ZONES: 30, LIGHT: 35, HEAVY: 36, BROKEN: 37, RELIEF: 38, MEDS: 39, TREAT: 44, PAIN: 45,
 };
 const ONE = 256;
+// Head, thorax, stomach, arms, legs: x, y, width, height of each part.
+const BODY = [[[7, 0, 6, 6]], [[5, 8, 10, 10]], [[5, 20, 10, 6]], [[0, 8, 3, 15], [17, 8, 3, 15]], [[5, 28, 4, 13], [11, 28, 4, 13]]];
 
 export class Renderer {
   constructor(canvas, atlas) {
@@ -55,10 +58,11 @@ export class Renderer {
         Math.round(words[i + 1] / ONE) - camX - half, Math.round(words[i + 2] / ONE) - camY - half, cell, cell);
     }
 
-    ctx.strokeStyle = '#ffe9a8';
     ctx.lineWidth = 1;
     for (const end = i + words[H.LINES] * LINE; i < end; i += LINE) {
-      ctx.globalAlpha = words[i + 4] / 255;
+      // Negative is a marksman's aiming line.
+      ctx.strokeStyle = words[i + 4] < 0 ? '#ff4a30' : '#ffe9a8';
+      ctx.globalAlpha = Math.abs(words[i + 4]) / 255;
       ctx.beginPath();
       ctx.moveTo(words[i] / ONE - camX, words[i + 1] / ONE - camY);
       ctx.lineTo(words[i + 2] / ONE - camX, words[i + 3] / ONE - camY);
@@ -70,7 +74,31 @@ export class Renderer {
       ctx.fillStyle = `rgba(150, 20, 12, ${words[H.HURT] / 45})`;
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     }
+    this.body(words);
     if (words[H.PHASE] === 0) this.crosshair(words);
+  }
+
+  // A small figure, bottom left: each zone goes from green to red, and black when gone. A red edge is
+  // a bleed, a white bar a broken bone.
+  body(words) {
+    const { ctx } = this;
+    const x = 8;
+    const y = this.canvas.height - 48;
+    BODY.forEach((parts, zone) => {
+      const left = words[H.ZONES + zone];
+      const bit = 1 << zone;
+      const bleeds = (words[H.LIGHT] | words[H.HEAVY]) & bit;
+      for (const [dx, dy, w, h] of parts) {
+        ctx.fillStyle = words[H.HEAVY] & bit ? '#ff2a1a' : bleeds ? '#b8452c' : '#10100c';
+        ctx.fillRect(x + dx - 1, y + dy - 1, w + 2, h + 2);
+        ctx.fillStyle = left === 0 ? '#1c1a18' : `hsl(${left}, 45%, 42%)`;
+        ctx.fillRect(x + dx, y + dy, w, h);
+        if (words[H.BROKEN] & bit) {
+          ctx.fillStyle = '#f4f0e0';
+          ctx.fillRect(x + dx, y + dy + (h >> 1), w, 1);
+        }
+      }
+    });
   }
 
   // The gap shows how far shots may stray.

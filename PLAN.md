@@ -21,9 +21,11 @@ You want a 2D campaign game that plays like *Commando* (top-down, pushing up thr
 
 ## Start here (for the building session)
 
-**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is done: its automated checks passed, and the playtest confirmed that moving and shooting feel good. M2 is done: its property tests hold and every check passes. M3 is next. Feel values are the constants at the top of `core/sim/world.blood` and the tables in `core/content/arsenal.blood`. The repo is on GitHub, with one branch per milestone.
+**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is done: its automated checks passed, and the playtest confirmed that moving and shooting feel good. M2 is done: its property tests hold and every check passes. M3 is done: its scenario, fog, hit-zone and 60-enemy budget tests all pass, but its balance has only been played by the bot so far. M4 is next. Feel values are the constants at the top of `core/sim/world.blood` and `core/sim/body.blood`, and the tables in `core/content/arsenal.blood` (guns) and `core/content/roster.blood` (enemies). The repo is on GitHub, with one branch per milestone.
 
-**Stand-ins from M2, to replace later:** the player starts with all six guns (`Rig.sampler`) and X cycles ready-made attachment kits, until the bunker (M5). Armour covers the whole body until hit zones (M3). Ammunition and vests are map pickups until looting (M4). Aiming took over right click, so grenades are on G, Space or middle click.
+**Stand-ins from M2, to replace later:** the player starts with all six guns (`Rig.sampler`) and X cycles ready-made attachment kits, until the bunker (M5). Ammunition and vests are map pickups until looting (M4). Aiming took over right click, so grenades are on G, Space or middle click.
+
+**Stand-ins from M3, to replace later:** medicine is a set of counts topped up by map pickups until the grid inventory (M4). One key (H) treats the most urgent wound with the right item. Half of any limb or stomach damage also reaches the thorax, which is what keeps an unarmoured player to about 3–6 weak pistol hits. Enemies have hit zones and can be crippled, but they don't bleed or heal.
 
 **Already installed on this machine**
 - Blood 0.0.26 in `~/.blood`. Native check, lint, test, run and build all passed on a sample project.

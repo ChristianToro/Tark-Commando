@@ -14,16 +14,23 @@ test "the bot can fight its way through" (seed: u64) {
     assert w.kills > 0
 }
 
-test "fighting through usually works, and not fighting gets you killed" {
+test "the bot crosses Freight Yard against live enemies more often than not, and not fighting gets you killed" {
     let escaped: u64 = 0
     let blasts: u64 = 0
+    let treated: u64 = 0
     for seed: u64 in 1..9 {
         let log = std.bytes.Bytes.new()
         let w = play(seed, true, 20000, mut log)
         if w.phase is .Out { escaped += 1 }
+        let healed = false
+        for i in 0..log.len() / tc.sim.INPUT_BYTES {
+            if tc.sim.Input.read(log.view_of(), i * tc.sim.INPUT_BYTES).buttons & tc.sim.BTN_HEAL != 0 { healed = true }
+        }
+        if healed { treated += 1 }
         for d in w.fx.decals { if d.mark is .Scorch { blasts += 1 } }
     }
-    assert escaped >= 4 && blasts >= 3
+    // Some raids go so well that nothing needs treating.
+    assert escaped >= 4 && blasts >= 3 && treated >= 4
     let died: u64 = 0
     for seed: u64 in 1..9 {
         let w = tc.sim.World.new(seed)

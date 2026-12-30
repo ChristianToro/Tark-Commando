@@ -4,7 +4,7 @@ namespace tc.art
 /// Every sprite sits in the middle of a square cell this wide.
 pub const CELL: i32 = 24
 pub const COLS: i32 = 32
-pub const ROWS: i32 = 19
+pub const ROWS: i32 = 40
 
 pub struct Canvas {
     pub px: Vec<u8>
