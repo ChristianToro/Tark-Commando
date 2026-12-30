@@ -72,6 +72,28 @@ test "the raid goes on while the bags are open, but the gun stays down" {
     assert w.player.vx < 0 && w.player.vx > -WALK
 }
 
+/// The cursor at a place on the screen, in pixels, and nothing pressed.
+priv fn point(x: i32, y: i32) -> Input { Input { buttons: 0, aim_x: x * PX, aim_y: y * PX } }
+
+test "with the bags open, the cursor moves neither the camera nor the gun" {
+    let w = World.new(3)
+    w.foes.clear()
+    for _ in 0..200 { w.step(point(240, 60)) }
+    hold(mut w, BTN_BAG, 1)
+    let aim = w.aim
+    let faced = w.player.aim
+    for _ in 0..200 { w.step(point(240, 60)) }
+    let cam = w.cam
+    for _ in 0..60 { w.step(point(470, 260)) }
+    assert w.screen && w.aim == aim && w.cam == cam && w.player.aim == faced
+    // Walking still moves the view, and closing the bags gives the cursor back.
+    for _ in 0..60 { w.step(Input { buttons: BTN_UP, aim_x: 0, aim_y: 0 }) }
+    assert w.cam.y < cam.y
+    hold(mut w, BTN_BAG, 1)
+    for _ in 0..2 { w.step(point(470, 260)) }
+    assert w.aim.x == 470 * PX
+}
+
 test "a dead enemy can be searched, and gives up the armour it wore" {
     let w = room(["#####", "#.C.#", "#.P.#", "#####"])
     let n: i32 = 0

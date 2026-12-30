@@ -298,8 +298,11 @@ pub fn World.step(mut w: World, input: Input) {
     let pressed = input.buttons & (w.prev_buttons ^ 0xffff_ffff)
     w.prev_buttons = input.buttons
     // The aim comes straight from the host, so bound it before it enters the state.
-    w.aim.x = tc.math.clamp(input.aim_x, 0, VIEW_W * PX)
-    w.aim.y = tc.math.clamp(input.aim_y, 0, VIEW_H * PX)
+    // On the bag screen the cursor belongs to the bags, so neither the gun nor the camera follows it.
+    if !w.screen {
+        w.aim.x = tc.math.clamp(input.aim_x, 0, VIEW_W * PX)
+        w.aim.y = tc.math.clamp(input.aim_y, 0, VIEW_H * PX)
+    }
     w.fx.step(w.tick)
 
     if !(w.phase is .Playing) {
