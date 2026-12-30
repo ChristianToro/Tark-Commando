@@ -23,9 +23,9 @@ pub enum Thing {
 
 /// Things wanted for one quest and by nobody else.
 @derive(Copy, Eq, Show)
-pub enum Relic { Samples }
+pub enum Relic { Samples, Log, Seal }
 
-pub const RELICS: [Relic; 1] = [.Samples]
+pub const RELICS: [Relic; 3] = [.Samples, .Log, .Seal]
 
 pub struct Item {
     pub thing: Thing
@@ -103,7 +103,7 @@ pub fn Thing.name(t: Thing) -> str {
         .Good(g) => match g { .Wire => "Copper wire", .Board => "Circuit board", .Watch => "Gold watch", .Fuel => "Fuel can", .Papers => "Port ledgers", .Tools => "Tool case" },
         .Gun(g) => g.name(),
         .Part(m) => m.name(),
-        .Relic(r) => match r { .Samples => "Sample case" },
+        .Relic(r) => match r { .Samples => "Sample case", .Log => "Dosing log", .Seal => "Transit seal" },
     }
 }
 
@@ -136,7 +136,7 @@ pub fn Thing.id(t: Thing) -> i32 {
         .Good(g) => match g { .Wire => 50, .Board => 51, .Watch => 52, .Fuel => 53, .Papers => 54, .Tools => 55 },
         .Gun(g) => 60 + g.id(),
         .Part(m) => 70 + m.id(),
-        .Relic(r) => match r { .Samples => 80 },
+        .Relic(r) => match r { .Samples => 80, .Log => 81, .Seal => 82 },
     }
 }
 

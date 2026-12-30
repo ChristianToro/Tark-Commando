@@ -3,9 +3,9 @@ import { botRaid, expect, lab, test } from './fixture.js';
 
 const BUDGET_MS = 4;
 
-test('step plus frame stays under budget through whole raids', async ({ page }) => {
-  await lab(page, botRaid(1).log);
-  const r = await page.evaluate(async () => {
+for (const [name, seed, map] of [['Freight Yard', 1, 0], ['Pump Station', 4, 1], ['Cordon Gate', 1, 2]]) test(`step plus frame stays under budget through whole raids: ${name}`, async ({ page }) => {
+  await lab(page, botRaid(seed, map).log);
+  const r = await page.evaluate(async ([seed, map]) => {
     const { game, log } = window.lab;
     const { renderer } = window.tc;
     const v = new DataView(log.buffer);
@@ -14,7 +14,7 @@ test('step plus frame stays under budget through whole raids', async ({ page }) 
       return { n: xs.length, p50: xs[xs.length >> 1], p95: xs[Math.floor(xs.length * 0.95)], max: xs.at(-1) };
     };
     const raid = (each) => {
-      game.open(1n);
+      game.open(BigInt(seed), 0, map);
       for (let at = 0; at < log.length; at += 16) each(() => {
         game.step(v.getUint32(at, true), v.getInt32(at + 4, true), v.getInt32(at + 8, true), v.getUint32(at + 12, true));
         return game.frame();
@@ -32,7 +32,7 @@ test('step plus frame stays under budget through whole raids', async ({ page }) 
     }
     // Drawing isn't in the budget, but it shares the same 16.7 ms, so report it. Drawn once per
     // displayed frame, from a busy moment, the way the game does it.
-    game.open(1n);
+    game.open(BigInt(seed), 0, map);
     const draw = [];
     for (let t = 0; t < 620; t++) {
       game.step(v.getUint32(t * 16, true), v.getInt32(t * 16 + 4, true), v.getInt32(t * 16 + 8, true), v.getUint32(t * 16 + 12, true));
@@ -44,7 +44,7 @@ test('step plus frame stays under budget through whole raids', async ({ page }) 
       draw.push(performance.now() - start);
     }
     return { isolated: crossOriginIsolated, sprites, sim: summary(sim), draw: summary(draw) };
-  });
+  }, [seed, map]);
   console.log(JSON.stringify(r));
   expect(r.isolated).toBe(true);
   expect(r.sim.p95).toBeLessThan(BUDGET_MS);

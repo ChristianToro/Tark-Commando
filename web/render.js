@@ -1,5 +1,5 @@
 // Draws a packed frame on the 480x270 canvas. The layout is documented in core/view/frame.blood.
-export const HEADER = 56;
+export const HEADER = 60;
 export const SPRITE = 4;
 export const LINE = 5;
 export const H = {
@@ -9,6 +9,7 @@ export const H = {
   ARMOUR: 24, ARMOUR_LEFT: 25, CONDITION: 26, MODS: 27, SIGHTS: 28, PREFER: 29,
   ZONES: 30, LIGHT: 35, HEAVY: 36, BROKEN: 37, RELIEF: 38, MEDS: 39, TREAT: 44, PAIN: 45,
   SCREEN: 46, GOODS: 47, TIME: 48, NEAR: 49, EXIT: 50, EXIT_OPEN: 51, LEAVING: 52, ALARM: 53, FARE: 54, MARKING: 55,
+  MAP: 56, RULE: 57, BOSS: 58, NOTE: 59,
 };
 const ONE = 256;
 // Head, thorax, stomach, arms, legs: x, y, width, height of each part.
@@ -77,6 +78,7 @@ export class Renderer {
     }
     this.body(words);
     if (words[H.PHASE] === 0 && !words[H.SCREEN]) this.crosshair(words);
+    if (words[H.BOSS] > 0) this.boss(words[H.BOSS]);
     const wait = words[H.LEAVING] || words[H.MARKING];
     if (wait > 0) this.leaving(wait / 1024);
   }
@@ -102,6 +104,18 @@ export class Renderer {
         }
       }
     });
+  }
+
+  // How much fight the boss has left, under the clock. The marks are where he calls for help.
+  boss(percent) {
+    const { ctx } = this;
+    const x = this.canvas.width / 2 - 75;
+    ctx.fillStyle = '#10100c';
+    ctx.fillRect(x - 1, 31, 152, 6);
+    ctx.fillStyle = '#b8382c';
+    ctx.fillRect(x, 32, Math.round(1.5 * percent), 4);
+    ctx.fillStyle = '#10100c';
+    for (const mark of [33, 66]) ctx.fillRect(x + Math.round(1.5 * mark), 32, 1, 4);
   }
 
   // Fills up while holding out at an exit or marking a place.

@@ -57,6 +57,9 @@ priv struct SaveFile {
     left: i32 = 0
     quests: Vec<SavedQuest>
     in_raid: bool = false
+    /// The notes read.
+    notes: Vec<i32> = []
+    ended: bool = false
     /// Set by the shell's crash handler, and by nothing else.
     crashed: bool = false
 }
@@ -93,6 +96,7 @@ pub fn Campaign.save(c: Campaign) -> str {
     std.json.encode(SaveFile {
         game: GAME.clone(), version: SAVE_VERSION, seed: "${c.seed}", raids: c.raids, money: c.money, chest: save_bag(c.load.bags[CHEST]),
         pack: save_bag(c.load.bags[PACK]), stash: save_bag(c.load.bags[STASH]), guns, armour: c.armour.class, left: c.armour.left, quests, in_raid: c.in_raid,
+        notes: c.notes.clone(), ended: c.ended,
     })
 }
 
@@ -226,6 +230,14 @@ pub fn Campaign.load(text: str) -> Option<Campaign> {
     let .Some(a) = load_armour(s.armour, s.left) else { return .None }
     c.armour = a
     if !load_quests(mut c, s.quests) { return .None }
+    for id in s.notes {
+        let known = false
+        for n in tc.content.notes() { if n.id == id { known = true } }
+        if !known || c.notes.contains(id) { return .None }
+        c.notes.push(id)
+    }
+    if s.ended && !c.finale() { return .None }
+    c.ended = s.ended
     c.in_raid = s.in_raid
     c.resume(s.crashed)
     .Some(c)

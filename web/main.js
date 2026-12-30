@@ -13,7 +13,10 @@ const MAX_CATCH_UP = 5;
 const canvas = document.getElementById('screen');
 const stats = document.getElementById('stats');
 // `?practice` is a raid with every gun and nothing at stake. It never touches the campaign.
-const practice = new URLSearchParams(location.search).has('practice');
+// `?practice&map=2` does the same on the second map, and 3 on the third, boss included.
+const params = new URLSearchParams(location.search);
+const practice = params.has('practice');
+const practiceMap = Math.min(Math.max(Number(params.get('map')) || 1, 1), 3) - 1;
 
 function crash(error) {
   if (!practice) saves.markCrashed();
@@ -33,6 +36,7 @@ async function boot() {
   const response = await fetch('game.wasm');
   if (!response.ok) throw new Error(`game.wasm: HTTP ${response.status}`);
   const game = await Game.load(await response.arrayBuffer());
+  if (practice) game.open(1n, 0, practiceMap);
   const input = new Input(canvas);
   const renderer = new Renderer(canvas, game.atlas());
   const audio = new Audio(game.sounds());

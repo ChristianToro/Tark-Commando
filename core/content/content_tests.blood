@@ -1,56 +1,110 @@
 namespace tc.content
 
-test "Freight Yard is well formed" {
-    let level = tc.sim.Level.parse(FREIGHT_YARD)
-    let width: u64 = 0
-    for line in FREIGHT_YARD.lines() {
-        if line.is_empty() { continue }
-        if width == 0 { width = line.len() }
-        assert line.len() == width
-        for i in 0..line.len() { assert ".,=EDT#rbxsfGPSARCMNgmavhct".contains(line[i..i + 1]) }
-    }
-    let g = level.grid
-    assert g.w * 16 >= tc.sim.VIEW_W && g.h * 16 >= tc.sim.VIEW_H
-    for x in 0..g.w { assert g.at(x, 0) == tc.sim.T_WALL && g.at(x, g.h - 1) == tc.sim.T_WALL }
-    for y in 0..g.h { assert g.at(0, y) == tc.sim.T_WALL && g.at(g.w - 1, y) == tc.sim.T_WALL }
-    assert level.foes.len() >= 30
-    for k in FOES {
-        let found = false
-        for s in level.foes { if s.kind == k { found = true } }
-        assert found
-    }
-}
-
-test "the exit can be reached without breaking anything, and so can every spawn" {
-    let level = tc.sim.Level.parse(FREIGHT_YARD)
-    let bot = tc.bot.Bot.new(level.grid, false)
-    assert bot.reaches(level.grid, level.player.x, level.player.y)
-    for s in level.foes { assert bot.reaches(level.grid, s.x, s.y) }
-    for k in level.caches { assert bot.reaches(level.grid, k.x, k.y) }
-    for r in FREIGHT_YARD_RESERVES { assert bot.reaches(level.grid, tc.sim.tile_center(r.tx), tc.sim.tile_center(r.ty)) }
-    for p in PLACES {
-        let (tx, ty) = p.at()
-        assert bot.reaches(level.grid, tc.sim.tile_center(tx), tc.sim.tile_center(ty))
-    }
-    // Every way out is on the map and can be walked to.
-    for e in tc.sim.WAYS {
-        let found = false
-        for ty in 0..level.grid.h {
-            for tx in 0..level.grid.w {
-                if level.grid.at(tx, ty) == e.tile() && bot.reaches(level.grid, tc.sim.tile_center(tx), tc.sim.tile_center(ty)) { found = true }
-            }
+test "every map is well formed" {
+    for m in MAPS {
+        let text = m.text()
+        let level = tc.sim.Level.parse(text)
+        let width: u64 = 0
+        for line in text.lines() {
+            if line.is_empty() { continue }
+            if width == 0 { width = line.len() }
+            assert line.len() == width
+            for i in 0..line.len() { assert ".,=EDT#rbxsfG~PSARCMNBgmavhct".contains(line[i..i + 1]) }
         }
-        assert found
+        let g = level.grid
+        assert g.w * 16 >= tc.sim.VIEW_W && g.h * 16 >= tc.sim.VIEW_H
+        for x in 0..g.w { assert g.at(x, 0) == tc.sim.T_WALL && g.at(x, g.h - 1) == tc.sim.T_WALL }
+        for y in 0..g.h { assert g.at(0, y) == tc.sim.T_WALL && g.at(g.w - 1, y) == tc.sim.T_WALL }
+        assert level.foes.len() >= 30
+        for k in FOES { assert !level.foes.filter({ s => s.kind == k }).is_empty() }
+        // One boss, and only where the way out is his to hold.
+        let bosses = level.foes.filter({ s => s.kind is .Boss }).len()
+        assert bosses == (if m.rule(.Gate) is .Boss { 1 } else { 0 })
     }
 }
 
-test "every quest can be reached, and its goals make sense" {
+priv fn reaches(b: tc.bot.Bot, g: tc.sim.Grid, tx: i32, ty: i32) -> bool { b.reaches(g, tc.sim.tile_center(tx), tc.sim.tile_center(ty)) }
+
+test "on every map, everything can be reached without breaking anything" {
+    for m in MAPS {
+        let level = tc.sim.Level.parse(m.text())
+        let g = level.grid
+        let bot = tc.bot.Bot.new(g, false)
+        assert bot.reaches(g, level.player.x, level.player.y)
+        for s in level.foes { assert bot.reaches(g, s.x, s.y) }
+        for k in level.caches { assert bot.reaches(g, k.x, k.y) }
+        for r in m.reserves() { assert reaches(bot, g, r.tx, r.ty) }
+        if m is .Cordon { for pair in GUARDS { for r in pair { assert reaches(bot, g, r.tx, r.ty) } } }
+        for p in PLACES { if p.map() == m { assert reaches(bot, g, p.at().0, p.at().1) } }
+        for n in notes() { if n.map == m { assert reaches(bot, g, n.tx, n.ty) } }
+        // Every way out is on the map and can be walked to, and one of them is open to anybody.
+        let free: i32 = 0
+        for e in tc.sim.WAYS {
+            let found = false
+            for ty in 0..g.h { for tx in 0..g.w { if g.at(tx, ty) == e.tile() && reaches(bot, g, tx, ty) { found = true } } }
+            assert found && !m.way(e).is_empty()
+            if m.rule(e) is .Open { free += 1 }
+        }
+        assert free >= 1
+    }
+}
+
+/// The quests that have to come before this one, itself included.
+priv fn chain(id: i32) -> Vec<i32> {
+    let all: Vec<i32> = [id]
+    let i: u64 = 0
+    while i < all.len() {
+        for q in quests() { if q.id == all[i] { for a in q.after { if !all.contains(a) { all.push(a) } } } }
+        i += 1
+    }
+    all
+}
+
+/// Whether there is a way to come by one: a shop, or the loot tables.
+priv fn obtainable(t: tc.meta.Thing) -> bool {
+    for o in OFFERS { if o.thing == t && o.level == 1 { return true } }
+    t is .Good(_) | .Relic(_)
+}
+
+test "every quest can be completed" {
     let all = quests()
     let open: Vec<i32> = []
     for _ in all { for q in all { if !open.contains(q.id) && q.after.filter({ a => !open.contains(a) }).is_empty() { open.push(q.id) } } }
-    assert open.len() == all.len()
+    assert open.len() == all.len() && all.len() == 10
     for q in all {
-        assert !q.goals.is_empty() && !q.brief.is_empty() && q.money > 0
-        for g in q.goals { assert g.count >= 1 && (g.count == 1 || !(g.aim is .Mark(_) | .Reach(_))) }
+        assert !q.goals.is_empty() && !q.brief.is_empty() && !q.thanks.is_empty() && q.money > 0
+        let before = chain(q.id)
+        for g in q.goals {
+            assert g.count >= 1 && (g.count == 1 || !(g.aim is .Mark(_) | .Reach(_)))
+            assert !g.text().is_empty()
+            // The map it is on is open by the time it is offered.
+            if g.map() is .Some(m) { assert m.after() == 0 || (before.contains(m.after()) && m.after() != q.id) }
+            if g.aim is .Fetch(t) { assert obtainable(t) }
+            if g.aim is .KillKind(k) { assert !(k is .Boss) && !tc.sim.Level.parse(FREIGHT_YARD).foes.filter({ s => s.kind == k }).is_empty() }
+        }
     }
+}
+
+test "seven main quests stand on their own, and open every map" {
+    let main: Vec<i32> = []
+    for q in quests() { if q.main { main.push(q.id) } }
+    assert main.len() == 7
+    for id in main { for a in chain(id) { assert main.contains(a) } }
+    for m in MAPS { assert m.after() == 0 || main.contains(m.after()) }
+}
+
+test "ids of quests, notes and maps are unique, and nobody is lost for words" {
+    let seen: Vec<i32> = []
+    for q in quests() {
+        assert !seen.contains(q.id)
+        seen.push(q.id)
+    }
+    seen.clear()
+    for n in notes() {
+        assert !seen.contains(n.id) && !n.title.is_empty() && !n.text.is_empty()
+        seen.push(n.id)
+    }
+    for m in MAPS { assert map_of(m.id()) == .Some(m) }
+    assert map_of(3).is_none() && map_of(-1).is_none()
+    for t in TRADERS { for done: i32 in 0..8 { assert !t.says(done).is_empty() } }
 }

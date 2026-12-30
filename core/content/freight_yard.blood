@@ -1,8 +1,9 @@
 /// Freight Yard: a bottom-to-top push. Every row must be the same width (tests check).
 ///
 /// Ground: `.` gravel  `,` concrete  `=` rail
-/// Ways out: `E` north gate  `D` storm drain  `T` smuggler's truck
+/// Ways out: `E` the far gate  `D` and `T` two others, different on every map (core/content/maps.blood)
 /// Solid:  `#` wall  `r` `b` container  `x` crate  `s` sandbags  `f` fence  `G` gate (explosives only)
+///         `~` water, which can be seen and shot across
 /// Enemies: `S` stray  `A` stray in plates  `R` raider  `C` custodian  `M` marksman  `N` machine-gun nest
 /// Others: `P` player  `g` grenades  `m` medkit  `h` medicine  `a` ammunition  `v` vest
 ///         `c` supply case  `t` toolbox

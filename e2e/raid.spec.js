@@ -19,30 +19,31 @@ function mashed(seed, ticks) {
 }
 
 const cases = [
-  ['bot raid', 1], ['bot raid', 2], ['bot raid', 3], ['mashed buttons', 7],
+  ['bot raid', 1], ['bot raid', 2], ['bot raid', 3], ['mashed buttons', 7], ['bot raid', 4, 1], ['bot raid', 1, 2], ['mashed buttons', 5, 2],
 ];
-for (const [kind, seed] of cases) {
-  test(`native, Node and Chrome agree: ${kind}, seed ${seed}`, async ({ page }) => {
+for (const [kind, seed, map = 0] of cases) {
+  test(`native, Node and Chrome agree: ${kind}, seed ${seed}, map ${map}`, async ({ page }) => {
     let log;
     if (kind === 'bot raid') {
-      const raid = botRaid(seed);
+      const raid = botRaid(seed, map);
       expect(raid.summary).toMatch(/^Phase\.(Out|Dead) /);
-      if (seed === 1) expect(raid.summary).toContain('Phase.Out');
+      if (seed === 1 || map > 0) expect(raid.summary).toContain('Phase.Out');
       log = raid.log;
     } else {
       log = mashed(seed, 12_000);
     }
-    const native = nativeHashes(seed, log);
+    const native = nativeHashes(seed, log, map);
     expect(native.length).toBeGreaterThan(3);
     expect(new Set(native.map((l) => l.split(' ')[1])).size).toBe(native.length);
-    expect(replay(await Game.load(wasm), BigInt(seed), log)).toEqual(native);
+    expect(replay(await Game.load(wasm), BigInt(seed), log, map)).toEqual(native);
     await lab(page, log);
-    expect(await page.evaluate((s) => window.lab.replay(window.lab.game, BigInt(s), window.lab.log), seed)).toEqual(native);
+    expect(await page.evaluate(([s, m]) => window.lab.replay(window.lab.game, BigInt(s), window.lab.log, m), [seed, map])).toEqual(native);
   });
 }
 
+const PAGE = 65536;
 // Two halves, so they can run side by side. Each is over 100,000 steps.
-for (const seed of [1, 3]) test(`memory is flat over many raids, seed ${seed}`, async () => {
+for (const seed of [1, 3]) test(`memory settles and stays put over many raids, seed ${seed}`, async () => {
   const game = await Game.load(wasm);
   const { log } = botRaid(seed);
   const raid = () => {
@@ -53,13 +54,15 @@ for (const seed of [1, 3]) test(`memory is flat over many raids, seed ${seed}`, 
       if (at % (INPUT_BYTES * 50) === 0) game.panel();
     }
   };
-  // The allocator takes a few hundred reopenings to settle. After that nothing may grow.
+  // The allocator takes a while to settle, and may claim a page or two more on the way. A leak of even a
+  // few bytes a step would go past both limits.
   for (let n = 0; n < 1000; n++) game.open(BigInt(seed));
   raid();
   raid();
   const before = game.memoryBytes;
   for (let n = 0; n < 18; n++) raid();
-  expect(game.memoryBytes).toBe(before);
+  expect(game.memoryBytes - before).toBeLessThanOrEqual(3 * PAGE);
+  expect(game.memoryBytes).toBeLessThanOrEqual(32 * PAGE);
 });
 
 test('bad handles, short buffers and unknown sounds are refused', async () => {

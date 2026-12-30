@@ -1,4 +1,4 @@
-/// A scripted player. It follows the shortest open route to the north gate, shoots what it can see,
+/// A scripted player. It follows the shortest open route to a way out, shoots what it can see,
 /// treats its wounds and searches what it passes, using only the same inputs a person has. Tests and recorded raids are driven by it.
 namespace tc.bot
 
@@ -13,6 +13,10 @@ pub struct Bot {
     pub gun: u32 = 2
     /// Whether it goes out of its way for loot, and the containers it has finished with.
     pub loots: bool = true
+    /// Whether it sidesteps rounds, runs from grenades and backs off when hurt, the way a person learns to.
+    pub wary: bool = false
+    /// The way out it is making for.
+    way: tc.sim.Way = .Gate
     done: Vec<bool> = []
     nav: tc.sim.Nav
     /// Places its quests send it to, each with the steps there from every tile.
@@ -55,16 +59,46 @@ priv fn flood(g: tc.sim.Grid, move queue: Vec<i32>) -> Vec<i32> {
     steps
 }
 
-pub fn Bot.new(g: tc.sim.Grid, fights: bool) -> Bot {
-    let gate: Vec<i32> = []
-    for i in 0..g.tiles.len() { if g.tiles[i] == tc.sim.T_EXIT { gate.push(i.to_i32()) } }
-    Bot { steps: flood(g, gate), fights, nav: tc.sim.Nav.new(g.tiles.len()) }
+/// Makes for the far gate, which is always open on the first two maps.
+pub fn Bot.new(g: tc.sim.Grid, fights: bool) -> Bot { Bot { steps: flood(g, tiles_of(g, tc.sim.T_EXIT)), fights, nav: tc.sim.Nav.new(g.tiles.len()) } }
+
+/// For this raid: makes for the first way out that will be open to it.
+pub fn Bot.of(w: tc.sim.World, fights: bool) -> Bot {
+    let b = Bot.new(w.grid, fights)
+    for e in tc.sim.WAYS {
+        let rule = w.map.rule(e)
+        if rule is .Open || (rule is .Boss && w.finale && fights) {
+            b.make_for(w, e)
+            return b
+        }
+    }
+    b
+}
+
+pub fn Bot.make_for(mut b: Bot, w: tc.sim.World, e: tc.sim.Way) {
+    b.way = e
+    b.steps = flood(w.grid, tiles_of(w.grid, e.tile()))
+}
+
+priv fn tiles_of(g: tc.sim.Grid, t: u8) -> Vec<i32> {
+    let all: Vec<i32> = []
+    for i in 0..g.tiles.len() { if g.tiles[i] == t { all.push(i.to_i32()) } }
+    all
+}
+
+/// The next step toward the boss, once near enough to find a way to him.
+priv fn Bot.hunt(mut b: Bot, w: tc.sim.World) -> Option<tc.math.Vec2> {
+    let .Some(s) = w.boss() else { return .None }
+    let .Some(r) = b.nav.route(w.grid, w.player.x, w.player.y, s.x, s.y) else { return .None }
+    if r.len == 0 { return .None }
+    let t = r.tiles[0]
+    .Some(tc.math.Vec2 { x: tc.sim.tile_center(t % w.grid.w), y: tc.sim.tile_center(t / w.grid.w) })
 }
 
 /// Plans a visit to every place its quests want.
 pub fn Bot.take_errands(mut b: Bot, w: tc.sim.World) {
     for i in 0..w.jobs.len() {
-        if w.jobs[i].spot() is .Some(at) {
+        if w.jobs[i].spot(w.map) is .Some(at) {
             let start: Vec<i32> = [at.y / tc.sim.TILE * w.grid.w + at.x / tc.sim.TILE]
             b.errands.push(Errand { job: i, steps: flood(w.grid, start) })
         }
@@ -123,6 +157,9 @@ priv fn Bot.choose(b: Bot, w: tc.sim.World) -> u32 {
 priv fn Bot.prize(mut b: Bot, w: tc.sim.World) -> Option<u64> {
     while b.done.len() < w.loots.len() { b.done.push(false) }
     if !b.loots || !b.fights { return .None }
+    // Room is kept for what a quest wants: everything else waits until that is in the bags.
+    let saving = false
+    if b.wary { for j in w.jobs { if j.what.aim is .Fetch(t) && t is .Relic(_) && j.spot(w.map).is_some() && w.rig.load.count(t) == 0 { saving = true } } }
     let best: Option<u64> = .None
     let least = DETOUR
     for i in 0..w.loots.len() {
@@ -133,6 +170,7 @@ priv fn Bot.prize(mut b: Bot, w: tc.sim.World) -> Option<u64> {
             b.done[i] = true
             continue
         }
+        if saving && !(l.kind is .Parcel) { continue }
         let d = tc.math.length(l.x - w.player.x, l.y - w.player.y)
         if d < least {
             least = d
@@ -157,7 +195,56 @@ priv fn steer(gx: i32, gy: i32) -> u32 {
     (if gx > 512 { tc.sim.BTN_RIGHT } else if gx < -512 { tc.sim.BTN_LEFT } else { 0 }) | (if gy > 512 { tc.sim.BTN_DOWN } else if gy < -512 { tc.sim.BTN_UP } else { 0 })
 }
 
+/// How near a round or a grenade has to be to do something about it.
+priv const ALERT: i32 = 120 * 256
+priv const GRAZE: i32 = 13 * 256
+priv const CLEAR_OF_BLAST: i32 = 60 * 256
+
+/// The movement keys that get out of the way of whatever is coming, or 0.
+priv fn dodge(w: tc.sim.World) -> u32 {
+    let p = w.player
+    for g in w.grenades {
+        if g.hostile && tc.math.length(p.x - g.to.x, p.y - g.to.y) < CLEAR_OF_BLAST {
+            return open_way(w, tc.math.direction(p.x - g.to.x, p.y - g.to.y))
+        }
+    }
+    let least = ALERT
+    let away: Option<tc.math.Vec2> = .None
+    for s in w.bullets {
+        let rx = p.x - s.x
+        let ry = p.y - s.y
+        if rx.abs() > ALERT || ry.abs() > ALERT { continue }
+        let ahead = (rx * s.v.x + ry * s.v.y) / tc.math.UNIT
+        let aside = (rx * s.v.y - ry * s.v.x) / tc.math.UNIT
+        if ahead <= 0 || ahead >= least || aside.abs() > GRAZE { continue }
+        least = ahead
+        // Further out on the side it is already on.
+        away = .Some(if aside >= 0 { tc.math.Vec2 { x: s.v.y, y: -s.v.x } } else { tc.math.Vec2 { x: -s.v.y, y: s.v.x } })
+    }
+    if away is .Some(v) { open_way(w, v) } else { 0 }
+}
+
+/// The keys for a direction, or for the opposite one if there is a wall in the way.
+priv fn open_way(w: tc.sim.World, v: tc.math.Vec2) -> u32 {
+    let shut = w.grid.hits_body(w.player.x + v.x * 3, w.player.y + v.y * 3, tc.sim.BODY_HALF)
+    if shut { steer(-v.x, -v.y) } else { steer(v.x, v.y) }
+}
+
+/// A step back the way it came: any open tile further from the way out.
+priv fn retreat(steps: Vec<i32>, w: tc.sim.World) -> u32 {
+    let tx = w.player.x / tc.sim.TILE
+    let ty = w.player.y / tc.sim.TILE
+    let here = steps[(ty * w.grid.w + tx).to_u64()]
+    for d in [(0i32, 1i32), (-1, 0), (1, 0), (0, -1)] {
+        if w.grid.blocks(tx + d.0, ty + d.1, .Feet) { continue }
+        if steps[((ty + d.1) * w.grid.w + tx + d.0).to_u64()] > here { return steer(tc.sim.tile_center(tx + d.0) - w.player.x, tc.sim.tile_center(ty + d.1) - w.player.y) }
+    }
+    0
+}
+
 pub fn Bot.input(mut b: Bot, w: tc.sim.World) -> tc.sim.Input {
+    // Too late for the way it had in mind.
+    if w.map.rule(b.way) is .Until(tick) && w.tick >= tick { b.make_for(w, .Gate) }
     let p = w.player
     let gun = w.rig.guns[w.rig.held]
     let foe: Option<tc.sim.Foe> = .None
@@ -178,7 +265,7 @@ pub fn Bot.input(mut b: Bot, w: tc.sim.World) -> tc.sim.Input {
             }
         }
     }
-    let goal = if b.errand(w) is .Some(e) { next(b.errands[e].steps, w) } else { next(b.steps, w) }
+    let goal = if b.errand(w) is .Some(e) { next(b.errands[e].steps, w) } else { b.hunt(w) ?? next(b.steps, w) }
     let look = tc.math.Vec2 { x: goal.x, y: goal.y }
     let buttons: u32 = 0
     let gx = goal.x - p.x
@@ -228,6 +315,12 @@ pub fn Bot.input(mut b: Bot, w: tc.sim.World) -> tc.sim.Input {
         buttons |= steer(gx, gy)
         if gun.mag.count() * 2 < gun.mag.capacity && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
     }
+    if b.wary {
+        let hurt = foe.is_some() && (p.body.percent(1) < 50 || p.body.percent(0) < 50) && w.rig.pouch().choose(p.body).is_some()
+        let keys = dodge(w)
+        if keys == 0 && hurt { keys = retreat(b.steps, w) }
+        if keys != 0 && !w.screen { buttons = buttons & 0xffff_fff0 | keys }
+    }
     if gun.jammed && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
     buttons |= b.choose(w) << tc.sim.GUN_SHIFT
     tc.sim.Input { buttons, aim_x: look.x - w.cam.x, aim_y: look.y - w.cam.y, cmd }
@@ -240,12 +333,17 @@ pub fn play(seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc
 
 /// The same, with a favourite gun: 1..6.
 pub fn play_with(gun: u32, seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
-    let w = tc.sim.World.new(seed)
+    play_on(.Yard, gun, seed, fights, limit, mut log)
+}
+
+/// The same on any map.
+pub fn play_on(map: tc.content.Map, gun: u32, seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
+    let w = tc.sim.World.practice(seed, map)
     if !fights {
         w.foes.clear()
         w.reserves.clear()
     }
-    let bot = Bot.new(w.grid, fights)
+    let bot = Bot.of(w, fights)
     bot.gun = gun
     while w.phase is .Playing && w.tick < limit {
         let i = bot.input(w)

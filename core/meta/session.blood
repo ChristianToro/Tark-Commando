@@ -25,7 +25,9 @@ pub fn Session.step(mut s: Session, i: tc.sim.Input) -> bool {
 pub fn Session.order(mut s: Session, o: Order) -> Verdict {
     if !s.raid.is_empty() { return .Raid }
     if o.op != OP_DEPLOY { return s.campaign.order(o) }
-    let .Some(w) = s.campaign.deploy() else { return .Room }
+    let .Some(map) = tc.content.map_of(o.to) else { return .Nothing }
+    if !s.campaign.open(map) { return .Closed }
+    let .Some(w) = s.campaign.deploy(map) else { return .Room }
     s.raid.push(w)
     .Done
 }

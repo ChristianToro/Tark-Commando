@@ -1,0 +1,51 @@
+/// What the traders say as the campaign goes on, and how it ends. What they say about a quest is with
+/// the quest.
+namespace tc.content
+
+/// A trader's greeting, by how many of the main quests are done.
+pub fn Trader.says(t: Trader, done: i32) -> str {
+    match t {
+        .Medic => if done < 2 {
+            "If you can walk, you can wait. If you can't, sit down."
+        } else if done < 4 {
+            "Half of what I see isn't wounds. It's people who can't sleep. I'd like to know why."
+        } else if done < 6 {
+            "Boil it, I tell them. As if boiling would help. Drink from the tins."
+        } else if done < 7 {
+            "Thirty-one people slept through the night. I counted them twice."
+        } else {
+            "Go and open that gate. I have a list of who goes first, and I'm not on it."
+        },
+        .Quartermaster => if done < 1 {
+            "Prices are on the tag. The tag doesn't bargain, and neither do I."
+        } else if done < 4 {
+            "You came back. That makes you a customer. Bring the brass back too."
+        } else if done < 6 {
+            "The Halden people had better guns than the army. Ask yourself who they expected."
+        } else if done < 7 {
+            "It's quiet without the pumps. I hadn't noticed I was shouting."
+        } else {
+            "Rask wears good plate and carries grenades. Move when he throws. Buy the armour-piercing."
+        },
+        .Broker => if done < 1 {
+            "Everybody wants out. I sell the queue."
+        } else if done < 4 {
+            "You're good for business. Try to stay that way."
+        } else if done < 6 {
+            "There's a gate, there's a man on it, and there's a price. I'm still working out the price."
+        } else if done < 7 {
+            "Papers, a seal, and a look at the road. After that it's only shooting."
+        } else {
+            "The seal is real. The pass is real. Colonel Rask says neither of them is. Go and disagree with him."
+        },
+    }
+}
+
+/// Read once, after walking out through the cordon gate.
+pub const ENDING: str = "The gate was never locked. It was only guarded.
+
+You walk through it with the seal in your pocket and nobody asks to see it. The road on the other side is wet and empty and it goes on for a long way. Behind you, somebody has switched on the lights of a bus.
+
+Maren's list has thirty-one names. Osk brings the crates, because somebody will want them. Vant is the last one through. He counts everybody, twice, and for once he doesn't say what it cost.
+
+Halden will say there was no study. You have the samples, the log and the water. You keep walking."

@@ -1,9 +1,28 @@
 namespace tc.bot
 
-test "the bot walks Freight Yard from spawn to exit" {
-    let log = std.bytes.Bytes.new()
-    let w = play(1, false, 6000, mut log)
-    assert w.phase is .Out
+test "the bot walks every map from spawn to an exit" {
+    for m in tc.content.MAPS {
+        let log = std.bytes.Bytes.new()
+        let w = play_on(m, 2, 1, false, 6000, mut log)
+        assert w.phase is .Out && w.left_by.is_some()
+    }
+}
+
+test "every map can be won and lost, the boss included" {
+    for m in tc.content.MAPS {
+        let won: i32 = 0
+        let lost: i32 = 0
+        for seed: u64 in 1..13 {
+            let log = std.bytes.Bytes.new()
+            let w = play_on(m, 2, seed, true, 28_800, mut log)
+            assert !(w.phase is .Playing)
+            if w.phase is .Out {
+                won += 1
+                assert w.boss().is_none()
+            } else { lost += 1 }
+        }
+        assert won >= 2 && lost >= 1
+    }
 }
 
 test "the bot can fight its way through" (seed: u64) {

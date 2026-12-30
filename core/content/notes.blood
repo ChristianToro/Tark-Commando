@@ -1,0 +1,51 @@
+/// Notes left lying on the maps, and what they say. Walking up to one is enough to read it, and what has
+/// been read is never lost.
+namespace tc.content
+
+pub struct Note {
+    /// Never changes once a save has used it.
+    pub id: i32
+    pub map: Map
+    /// The tile it lies on.
+    pub tx: i32
+    pub ty: i32
+    pub title: str
+    pub text: str
+}
+
+pub fn notes() -> Vec<Note> {
+    [
+        Note {
+            id: 1, map: .Yard, tx: 11, ty: 62, title: "Shift notice, yard office",
+            text: "All container moves are suspended until further notice. Crews on the night roster will be taken home by bus. Bring one bag. The buses are late, but they are coming.",
+        },
+        Note {
+            id: 2, map: .Yard, tx: 34, ty: 26, title: "Written on a packing slip",
+            text: "Eleven crates from Halden, marked as pump spares. Pumps don't need to be kept cold. I signed for them anyway. Everyone signed for them.",
+        },
+        Note {
+            id: 3, map: .Yard, tx: 41, ty: 4, title: "Page from a diary",
+            text: "Day 9. The buses stopped at the gate and stood there with their lights on. Then they turned round. Nobody on them would look at us.",
+        },
+        Note {
+            id: 4, map: .Station, tx: 10, ty: 54, title: "Lab bench, under a cup",
+            text: "Treated water, third week. No change in the control group. The other group sleeps two hours a night and says it has never felt better. Halden calls that a result.",
+        },
+        Note {
+            id: 5, map: .Station, tx: 33, ty: 50, title: "Maintenance log",
+            text: "Asked again who is paying for the power. Was told the pumps must run until the study ends. Asked when the study ends. Was told to go home. Asked how.",
+        },
+        Note {
+            id: 6, map: .Station, tx: 22, ty: 12, title: "Taped to the pump hall door",
+            text: "To whoever keeps shutting the main valve: they open it again every night. You would have to break it. Please break it.",
+        },
+        Note {
+            id: 7, map: .Cordon, tx: 14, ty: 75, title: "Child's drawing, on the back of a form",
+            text: "The drawing is of a gate with the sun behind it. The form is a transit application. It is stamped: APPROVED, AWAITING SEAL.",
+        },
+        Note {
+            id: 8, map: .Cordon, tx: 11, ty: 44, title: "Order to the garrison",
+            text: "No one leaves who has drunk the water. As everyone has drunk the water, the question of who may leave does not arise. Rask, commanding.",
+        },
+    ]
+}

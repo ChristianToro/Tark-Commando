@@ -18,9 +18,9 @@ pub const MARK_TICKS: i32 = 150
 /// How close counts as being there.
 priv const THERE: i32 = 20 * PX
 
-/// The place a goal still needs a visit to, in 1/256 px.
-pub fn Job.spot(j: Job) -> Option<tc.math.Vec2> {
-    if j.done() { return .None }
+/// The place on this map a goal still needs a visit to, in 1/256 px.
+pub fn Job.spot(j: Job, m: tc.content.Map) -> Option<tc.math.Vec2> {
+    if j.done() || j.what.map() != .Some(m) { return .None }
     match j.what.aim {
         .Mark(p) | .Reach(p) => .Some(spot_of(p)),
         .Fetch(t) => if t is .Relic(r) { .Some(spot_of(tc.content.relic_place(r))) } else { .None },
@@ -36,7 +36,7 @@ priv fn spot_of(p: tc.content.Place) -> tc.math.Vec2 {
 /// Puts the things that quests want where they are to be found.
 pub fn World.place_relics(mut w: World) {
     for j in w.jobs {
-        if j.what.aim is .Fetch(t) && t is .Relic(_) && j.spot() is .Some(at) {
+        if j.what.aim is .Fetch(t) && t is .Relic(_) && j.spot(w.map) is .Some(at) {
             let b = tc.meta.Bag.new(6, 5)
             let _ = b.add(tc.meta.Item.of(t, 1))
             w.loots.push(Loot { x: at.x, y: at.y, kind: .Parcel, bag: b, search: LootKind.Parcel.ticks() })
@@ -56,7 +56,7 @@ pub fn World.visit(mut w: World) {
     let marking = false
     for i in 0..w.jobs.len() {
         let j = w.jobs[i]
-        let .Some(at) = j.spot() else { continue }
+        let .Some(at) = j.spot(w.map) else { continue }
         if tc.math.length(at.x - w.player.x, at.y - w.player.y) > THERE { continue }
         if j.what.aim is .Reach(_) {
             w.jobs[i].have = 1
@@ -71,4 +71,40 @@ pub fn World.visit(mut w: World) {
         }
     }
     w.marking = if marking { w.marking + 1 } else { 0 }
+}
+
+/// A note lying on the map that nobody has read yet.
+@derive(Copy)
+pub struct Leaf {
+    pub id: i32
+    pub x: i32
+    pub y: i32
+}
+
+/// How long the word of a note found stays up.
+pub const READING: i32 = 240
+
+/// Lays out the notes of this map that are in the list.
+pub fn World.place_notes(mut w: World, ids: Vec<i32>) {
+    if ids.is_empty() { return }
+    for n in tc.content.notes() {
+        if n.map == w.map && ids.contains(n.id) { w.leaves.push(Leaf { id: n.id, x: tile_center(n.tx), y: tile_center(n.ty) }) }
+    }
+}
+
+/// Picks up any note within reach.
+pub fn World.read_notes(mut w: World) {
+    w.reading = std.num.max(w.reading - 1, 0)
+    let i: u64 = 0
+    while i < w.leaves.len() {
+        let l = w.leaves[i]
+        if tc.math.length(l.x - w.player.x, l.y - w.player.y) > THERE || !w.grid.sees(w.player.x, w.player.y, l.x, l.y) {
+            i += 1
+            continue
+        }
+        let _ = w.leaves.swap_remove(i) ?? l
+        w.found.push(l.id)
+        w.reading = READING
+        w.fx.cue(.Search, w.player.x, w.player.y, w.tick)
+    }
 }

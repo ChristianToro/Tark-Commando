@@ -8,11 +8,14 @@ const STASH = 2;
 const GEAR = 3;
 const WORN = 9;
 const NEWS = ['', 'You made it out. What you carried is yours.', 'You died out there. Everything you carried is gone.', 'Time ran out. Everything you carried is gone.',
-  'You left the last raid before it was over. Everything you carried is gone.', 'The game crashed during the last raid. You have what you went in with.'];
+  'You left the last raid before it was over. Everything you carried is gone.', 'The game crashed during the last raid. You have what you went in with.',
+  'You walked out through the cordon gate.'];
+const FREE = 6;
 const HINTS = {
   gear: 'Click: between stash and bags   Right click: carry, wear or fit   Drag rounds onto a magazine to load it   R while dragging: turn   Shift-click: unload',
   trade: 'Click what is for sale to buy it   Click your own things to sell them   Right click: repair',
   quests: '',
+  story: '',
 };
 
 function button(parent, text, action, enabled = true) {
@@ -87,6 +90,7 @@ export class Bunker {
     this.view = view;
     this.root.hidden = view === null;
     this.root.parentElement.classList.toggle('pointing', view !== null);
+    if (view?.news === FREE) this.tab = 'story';
     if (view) this.draw();
   }
 
@@ -96,12 +100,16 @@ export class Bunker {
     this.scroll = this.root.querySelector('.stash')?.scrollTop ?? this.scroll;
     this.root.replaceChildren();
     const bar = element(this.root, 'bar');
-    for (const [tab, name] of [['gear', 'Gear'], ['trade', 'Traders'], ['quests', 'Quests']]) {
+    for (const [tab, name] of [['gear', 'Gear'], ['trade', 'Traders'], ['quests', 'Quests'], ['story', 'Story']]) {
       const ready = tab === 'quests' && this.view.quests.some((q) => q.state === 'ready' || q.state === 'offered');
       button(bar, ready ? `${name} !` : name, () => { this.tab = tab; this.say = ''; this.draw(); }).classList.toggle('on', this.tab === tab);
     }
     element(bar, 'money', `${this.view.money} scrip`);
-    button(bar, this.view.guns.length ? 'Go to Freight Yard' : 'Go to Freight Yard (borrow a pistol)', () => this.send(OP.deploy)).classList.add('go');
+    const { maps, guns } = this.view;
+    for (const m of maps) {
+      const lent = guns.length || maps.length > 1 ? '' : ' (borrow a pistol)';
+      button(bar, `Go to ${m.name}${m.finale ? ': the way out' : ''}${lent}`, () => this.send(OP.deploy, { to: m.id })).classList.add('go');
+    }
     const page = element(this.root, `page ${this.tab}`);
     this[this.tab](page);
     this.detail = element(this.root, 'line', this.idle());
@@ -167,6 +175,7 @@ export class Bunker {
     });
     const trader = this.view.traders[this.trader];
     element(left, 'title', `${trader.role}, trust ${trader.level} of 3`);
+    element(left, 'note', `"${trader.line}"`);
     const list = element(left, 'offers');
     for (const o of trader.offers) {
       const locked = o.level > trader.level;
@@ -183,17 +192,45 @@ export class Bunker {
 
   quests(page) {
     const list = element(page, 'column list');
+    if (this.view.maps.some((m) => m.finale)) {
+      const el = element(list, 'card ready');
+      element(el, 'name', this.view.ending ? 'The way out  done' : 'The way out  (Cordon Gate)');
+      element(el, 'note', 'Everything is arranged. Kill the man at the gate and walk through it. Go in with the best you have.');
+    }
     const rank = { ready: 0, active: 1, offered: 2, done: 3 };
     for (const q of [...this.view.quests].sort((a, b) => rank[a.state] - rank[b.state])) {
       const el = element(list, `card quest ${q.state}`);
       el.dataset.quest = q.id;
-      element(el, 'name', `${q.title}  (${q.trader})${q.state === 'done' ? '  done' : ''}`);
-      if (q.state === 'done') continue;
+      const where = q.place && `, ${q.place}`;
+      element(el, 'name', `${q.title}  (${q.trader}${where}${q.main ? '' : ', optional'})${q.state === 'done' ? '  done' : ''}`);
+      if (q.state === 'done') {
+        element(el, 'note', `"${q.thanks}"`);
+        continue;
+      }
       element(el, 'note', q.brief);
       element(el, 'goals', q.goals.map((g) => `${g.have >= g.count ? '+' : '-'} ${g.text}${g.count > 1 ? ` (${g.have} of ${g.count})` : ''}`).join('\n'));
       element(el, 'note', `Reward: ${q.reward}`);
       if (q.state === 'offered') button(el, 'Accept', () => this.send(OP.accept, { to: q.id }));
       if (q.state === 'ready') button(el, 'Hand in', () => this.send(OP.handIn, { to: q.id }));
+    }
+  }
+
+  // The ending, once there has been one, then the notes read so far.
+  story(page) {
+    const { ending, notes, note_total: total } = this.view;
+    const list = element(page, 'column list');
+    if (ending) {
+      const el = element(list, 'card ending');
+      element(el, 'name', 'The way out');
+      element(el, 'goals', ending);
+      element(el, 'note', 'The end. Thank you for playing. The Strip is still here if you want to go back in.');
+    }
+    element(list, 'title', `Notes: ${notes.length} of ${total}`);
+    if (!notes.length) element(list, 'note', 'People left notes behind. Walk up to one in a raid to read it, and it is kept here.');
+    for (const n of notes) {
+      const el = element(list, 'card');
+      element(el, 'name', `${n.title}  (${n.place})`);
+      element(el, 'note', n.text);
     }
   }
 }

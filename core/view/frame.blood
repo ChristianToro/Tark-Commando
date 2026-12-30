@@ -1,6 +1,6 @@
 /// World -> packed draw list, all little-endian 32-bit words.
 ///
-/// Header (56 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
+/// Header (60 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
 ///   phase ticks, the weaker of head and thorax in percent, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 unknown),
 ///   grenades, kills, hurt ticks, crosshair gap in pixels, gun, fire mode (0 semi, 1 burst, 2 auto),
 ///   round chambered or -1, action (`Action.id`, 7 + `Med.id` while using medicine, or 12 while searching), its progress 0..1024, jammed, spare magazines,
@@ -11,8 +11,9 @@
 ///   medicine the heal key would use or -1, in pain, bag screen open, goods carried in worth,
 ///   ticks left in the raid, what is in reach to search (`LootKind.id`) or -1, the exit stood in
 ///   (`Way.id`) or -1, whether it can be used, how far along leaving is 0..1024, ticks left of the
-///   reinforcements warning, the price of the truck, how far along marking a place is
-///   0..1024.
+///   reinforcements warning, what this exit asks for in goods, how far along marking a place is
+///   0..1024, the map (`Map.id`), the rule of the exit stood in (`Rule.id`) or -1, the boss's strength in
+///   percent (-1 is not met yet, 0 is dead), ticks left of the word that a note was found.
 ///   Gun, round and mod numbers index the names in `catalogue`.
 /// Sprite (4 words): atlas cell, x, y, alpha 0..255. In draw order.
 /// Line (5 words): x0, y0, x1, y1, alpha. A negative alpha is a red aiming line.
@@ -20,8 +21,8 @@
 /// Positions are world coordinates in 1/256 px unless noted.
 namespace tc.view
 
-pub const FRAME_VERSION: u32 = 6
-pub const HEADER_BYTES: u64 = 224
+pub const FRAME_VERSION: u32 = 7
+pub const HEADER_BYTES: u64 = 240
 
 /// Writes while there is room and keeps counting when there isn't.
 @derive(Copy)
@@ -57,7 +58,7 @@ priv fn shaken(w: tc.sim.World) -> tc.math.Vec2 {
 }
 
 /// The sprite for a tile. Tall blocks show their front where the tile below them is open.
-priv fn tile_cell(g: tc.sim.Grid, tx: i32, ty: i32, shut: u8) -> i32 {
+priv fn tile_cell(g: tc.sim.Grid, tx: i32, ty: i32, shut: [u8; 3]) -> i32 {
     let t = g.at(tx, ty)
     let below = g.at(tx, ty + 1)
     let front: i32 = if below != t { 1 } else { 0 }
@@ -67,14 +68,14 @@ priv fn tile_cell(g: tc.sim.Grid, tx: i32, ty: i32, shut: u8) -> i32 {
         tc.sim.T_CONCRETE => tc.art.CONCRETE + (if vary == 0 { 1 } else { 0 }),
         tc.sim.T_RAIL => tc.art.RAIL,
         tc.sim.T_RUBBLE => tc.art.RUBBLE,
-        tc.sim.T_EXIT => tc.art.EXIT,
-        tc.sim.T_DRAIN | tc.sim.T_TRUCK => if t == shut { tc.art.EXIT_SHUT } else { tc.art.EXIT },
+        tc.sim.T_EXIT | tc.sim.T_DRAIN | tc.sim.T_TRUCK => if t == shut[0] || t == shut[1] || t == shut[2] { tc.art.EXIT_SHUT } else { tc.art.EXIT },
         tc.sim.T_WALL => tc.art.WALL + front,
         tc.sim.T_BOX_RED => tc.art.BOX_RED + front,
         tc.sim.T_BOX_BLUE => tc.art.BOX_BLUE + front,
         tc.sim.T_CRATE => tc.art.CRATE + (if g.hp[(ty * g.w + tx).to_u64()] * 2 < tc.sim.tile_hp(t) { 1 } else { 0 }),
         tc.sim.T_SANDBAG => tc.art.SANDBAG,
         tc.sim.T_GATE => tc.art.GATE,
+        tc.sim.T_WATER => tc.art.WATER,
         _ => tc.art.FENCE,
     }
 }
@@ -93,7 +94,7 @@ pub const FOE_FOGGED: i32 = 150
 /// How solid an empty container looks.
 priv const EMPTIED: i32 = 110
 
-priv fn draw_tiles(g: tc.sim.Grid, shut: u8, sight: tc.sim.Sight, cam: tc.math.Vec2, mut p: Pen, mut out: [u8], mut n: i32) {
+priv fn draw_tiles(g: tc.sim.Grid, shut: [u8; 3], sight: tc.sim.Sight, cam: tc.math.Vec2, mut p: Pen, mut out: [u8], mut n: i32) {
     let x0 = std.num.max((cam.x - 256) / tc.sim.TILE, 0)
     let y0 = std.num.max((cam.y - 256) / tc.sim.TILE, 0)
     let x1 = std.num.min((cam.x + tc.sim.VIEW_W * 256) / tc.sim.TILE, g.w - 1)
@@ -151,6 +152,7 @@ priv fn sheet(s: tc.sim.Foe) -> i32 {
         .Custodian => tc.art.CUSTODIAN,
         .Marksman => tc.art.MARKSMAN,
         .Nest => tc.art.NEST,
+        .Boss => tc.art.BOSS,
     }
 }
 
@@ -171,9 +173,13 @@ pub fn catalogue() -> str {
     let rounds = std.text.join([r.name() for r in tc.content.ROUNDS], "\",\"")
     let loot = std.text.join([k.name() for k in KINDS], "\",\"")
     let mods = std.text.join([m.name() for m in tc.content.MODS], "\",\"")
-    let ways = std.text.join([e.name() for e in tc.sim.WAYS], "\",\"")
+    // Three for each map, in the order of `Map.id` and `Way.id`.
+    let named: Vec<str> = []
+    for m in tc.content.MAPS { for e in tc.sim.WAYS { named.push(m.way(e)) } }
+    let ways = std.text.join(named, "\",\"")
+    let maps = std.text.join([m.name() for m in tc.content.MAPS], "\",\"")
     let verdicts = std.text.join([v.text() for v in tc.meta.VERDICTS], "\",\"")
-    "{\"verdicts\":[\"\",\"$verdicts\"],\"guns\":[\"$guns\"],\"rounds\":[\"$rounds\"],\"mods\":[\"$mods\"],\"loot\":[\"$loot\"],\"ways\":[\"$ways\"]}"
+    "{\"verdicts\":[\"\",\"$verdicts\"],\"guns\":[\"$guns\"],\"rounds\":[\"$rounds\"],\"mods\":[\"$mods\"],\"loot\":[\"$loot\"],\"ways\":[\"$ways\"],\"maps\":[\"$maps\"],\"boss\":\"${tc.content.BOSS_NAME}\"}"
 }
 
 /// Writes the frame and returns its size. If that is more than `out` holds, the contents are
@@ -186,8 +192,13 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
     let me = w.player
     // One tile more than the view on every side, so its edges blend too.
     let sight = tc.sim.Sight.look(w.grid, me.x, me.y, cam.x / tc.sim.TILE - 2, cam.y / tc.sim.TILE - 2, tc.sim.VIEW_W / tc.sim.TILE_PX + 5, tc.sim.VIEW_H / tc.sim.TILE_PX + 5)
-    let drained = if w.usable(.Drain) { tc.sim.T_WALL } else { tc.sim.T_DRAIN }
-    draw_tiles(w.grid, drained, sight, cam, mut p, mut out, mut n)
+    // Shut for good, or until the boss is dead. One that only wants paying looks open.
+    let shut: [u8; 3] = [tc.sim.T_WALL, tc.sim.T_WALL, tc.sim.T_WALL]
+    for i in 0..tc.sim.WAYS.len() {
+        let e = tc.sim.WAYS[i]
+        if !(w.map.rule(e) is .Fare(_)) && !w.usable(e) { shut[i] = e.tile() }
+    }
+    draw_tiles(w.grid, shut, sight, cam, mut p, mut out, mut n)
     for d in w.fx.decals { if visible(cam, d.x, d.y) { p.sprite(mut out, mut n, decal_cell(d), d.x, d.y, 255) } }
     for s in w.foes {
         if s.mood is .Dead && visible(cam, s.x, s.y) { p.sprite(mut out, mut n, facing(sheet(s) + 4 * tc.art.COLS, s.face), s.x, s.y, 255) }
@@ -205,9 +216,12 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
             p.sprite(mut out, mut n, fx + cell, k.x, k.y, if full { 255 } else { EMPTIED })
         }
     }
+    for l in w.leaves {
+        if visible(cam, l.x, l.y) && sight.at(l.x / tc.sim.TILE, l.y / tc.sim.TILE) { p.sprite(mut out, mut n, fx + tc.art.NOTE, l.x, l.y, 255) }
+    }
     // A tag shows the places a quest wants marked or looked at.
     for j in w.jobs {
-        if j.what.aim is .Mark(_) | .Reach(_) && j.spot() is .Some(at) && visible(cam, at.x, at.y) { p.sprite(mut out, mut n, fx + tc.art.TAG, at.x, at.y, 255) }
+        if j.what.aim is .Mark(_) | .Reach(_) && j.spot(w.map) is .Some(at) && visible(cam, at.x, at.y) { p.sprite(mut out, mut n, fx + tc.art.TAG, at.x, at.y, 255) }
     }
     for s in w.foes {
         if s.mood is .Dead || !visible(cam, s.x, s.y) { continue }
@@ -238,6 +252,8 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
         let (at, up) = g.place()
         p.sprite(mut out, mut n, fx + tc.art.SHADOW, at.x, at.y + 512, 160)
         p.sprite(mut out, mut n, fx + tc.art.GRENADE, at.x, at.y - up, 255)
+        // One to run from blinks.
+        if g.hostile && g.age / 5 % 2 == 0 { p.sprite(mut out, mut n, fx + tc.art.GLINT, at.x, at.y - up, 255) }
     }
 
     let lines: i32 = 0
@@ -287,6 +303,12 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
     let way = w.way_here()
     let here: i32 = match way { .Some(e) => e.id(), .None => -1 }
     let can = match way { .Some(e) => w.usable(e), .None => false }
+    let rule: i32 = match way { .Some(e) => w.map.rule(e).id(), .None => -1 }
+    let fare: i32 = if way is .Some(e) && w.map.rule(e) is .Fare(price) { price } else { 0 }
+    let boss: i32 = match w.boss() {
+        .Some(s) => if s.mood is .Patrol && s.body.missing() == 0 { -1 } else { std.num.max(s.body.percent(1), 1) },
+        .None => if w.finale { 0 } else { -1 },
+    }
     let time = if w.tick < tc.sim.RAID_TICKS { (tc.sim.RAID_TICKS - w.tick).to_i32() } else { 0 }
     let pouch = w.rig.pouch()
     let next: i32 = match pouch.choose(me.body) { .Some(m) => m.id().to_i32(), .None => -1 }
@@ -299,7 +321,8 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
         me.body.light.to_i32(), me.body.heavy.to_i32(), me.body.broken.to_i32(), me.body.relief,
         pouch.count[0], pouch.count[1], pouch.count[2], pouch.count[3], pouch.count[4],
         next, if me.body.pain() { 1 } else { 0 }, if w.screen { 1 } else { 0 }, w.rig.load.goods(),
-        time, near, here, if can { 1 } else { 0 }, w.leaving * 1024 / tc.sim.LEAVE_TICKS, w.alarm, tc.sim.FARE, w.marking * 1024 / tc.sim.MARK_TICKS,
+        time, near, here, if can { 1 } else { 0 }, w.leaving * 1024 / tc.sim.LEAVE_TICKS, w.alarm, fare, w.marking * 1024 / tc.sim.MARK_TICKS,
+        w.map.id(), rule, boss, w.reading,
     ] { head.word(mut out, v) }
     p.at
 }

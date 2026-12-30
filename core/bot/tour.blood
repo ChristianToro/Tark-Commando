@@ -5,9 +5,11 @@ namespace tc.bot
 /// Plays the raid going on to its end or `limit` ticks, recording every input. The raid stays up.
 pub fn play_raid(mut s: tc.meta.Session, limit: u64, mut log: std.bytes.Bytes) {
     if s.raid.is_empty() { return }
-    let bot = Bot.new(s.raid[0].grid, true)
+    let bot = Bot.of(s.raid[0], true)
     bot.gun = 1
-    bot.take_errands(s.raid[0])
+    bot.wary = true
+    // With next to nothing it only picks over the near end of the yard, and gets out while it can.
+    if poor(s.campaign) && s.raid[0].map is .Yard { bot.make_for(s.raid[0], .Drain) } else { bot.take_errands(s.raid[0]) }
     while s.raid[0].phase is .Playing && s.raid[0].tick < limit {
         let i = bot.input(s.raid[0])
         i.write(mut log)
@@ -26,25 +28,37 @@ pub fn leave(mut s: tc.meta.Session) {
 
 priv fn go(mut s: tc.meta.Session, op: i32, to: i32) -> bool { s.order(tc.meta.Order { op, to }) is .Done }
 
-/// Sells what is only worth money, keeps the rest, and gets ready to go again.
-pub fn prepare(mut s: tc.meta.Session) {
+/// No gun, or nothing but a pistol.
+priv fn poor(c: tc.meta.Campaign) -> bool {
+    for g in c.guns { if !(g.kind is .Pistol) { return false } }
+    true
+}
+
+/// Where to go next: somewhere easy if there is nothing to fight with, to the gate if it is time, or else where the first unfinished quest wants something.
+pub fn target(c: tc.meta.Campaign) -> tc.content.Map {
+    if poor(c) { return .Yard }
+    if c.finale() { return .Cordon }
+    for j in c.jobs() { if j.what.map() is .Some(m) { return m } }
+    .Yard
+}
+
+/// Sells what is only worth money, keeps the rest, and gets ready to go again. `sides` takes on the
+/// optional quests too.
+pub fn prepare(mut s: tc.meta.Session, sides: bool) {
     for q in tc.content.quests() { let _ = go(mut s, tc.meta.OP_HAND_IN, q.id) }
-    for q in tc.content.quests() { let _ = go(mut s, tc.meta.OP_ACCEPT, q.id) }
-    for bag in [tc.meta.CHEST, tc.meta.PACK, tc.meta.STASH] {
-        let i: u64 = 0
-        while i < s.campaign.load.bags[bag].items.len() {
-            let thing = s.campaign.load.bags[bag].items[i].item.thing
-            let at = s.campaign.load.bags[bag].items[i].spot
-            let spare = match thing { .Good(_) => true, .Part(_) | .Vest(_) => bag != tc.meta.STASH, .Gun(_) => !s.campaign.guns.is_empty() && !(thing == .Gun(.Smg)), _ => false }
-            let buyer: i32 = if thing is .Good(_) { 2 } else { 1 }
-            let sold = spare && s.order(tc.meta.Order { op: tc.meta.OP_SELL, from: bag.to_i32(), x: at.x, y: at.y, to: buyer }) is .Done
-            if !sold { i += 1 }
-        }
-    }
-    // Something to shoot with, something to wear, and something in case it goes wrong.
-    if s.campaign.guns.is_empty() && !equip(mut s, .Gun(.Smg)) && go(mut s, tc.meta.OP_BUY, offer(.Gun(.Smg))) { let _ = equip(mut s, .Gun(.Smg)) }
-    if s.campaign.armour.left * 2 < s.campaign.armour.full && !equip(mut s, .Vest(2)) && go(mut s, tc.meta.OP_BUY, offer(.Vest(2))) { let _ = equip(mut s, .Vest(2)) }
-    let wants: [(tc.meta.Thing, i32); 4] = [(.Mag(.Smg), 4), (.Cure(.Bandage), 2), (.Cure(.Medkit), 1), (.Grenade, 2)]
+    for q in tc.content.quests() { if q.main || sides { let _ = go(mut s, tc.meta.OP_ACCEPT, q.id) } }
+    clear_out(mut s)
+    // Something to shoot with, something to wear, and something in case it goes wrong. Better things
+    // once there is enough money to lose them.
+    let rich = s.campaign.money > 3_500 && s.campaign.level(.Quartermaster) >= 2
+    let gun: tc.content.GunKind = if rich { .Carbine } else { .Smg }
+    let vest: i32 = if s.campaign.money > 1_500 && s.campaign.level(.Quartermaster) >= 2 { 3 } else { 2 }
+    if poor(s.campaign) && !equip(mut s, .Gun(gun)) && !equip(mut s, .Gun(.Smg)) && go(mut s, tc.meta.OP_BUY, offer(.Gun(gun))) { let _ = equip(mut s, .Gun(gun)) }
+    if s.campaign.armour.left * 2 < s.campaign.armour.full && !equip(mut s, .Vest(vest)) && go(mut s, tc.meta.OP_BUY, offer(.Vest(vest))) { let _ = equip(mut s, .Vest(vest)) }
+    clear_out(mut s)
+    // The first gun is the one it reaches for.
+    let mag: tc.meta.Thing = .Mag(if poor(s.campaign) { .Pistol } else { s.campaign.guns[0].kind })
+    let wants: [(tc.meta.Thing, i32); 4] = [(mag, 4), (.Cure(.Bandage), 2), (.Cure(.Medkit), 1), (.Grenade, 2)]
     for want in wants {
         for _ in 0..want.1 {
             if s.campaign.load.count(want.0) >= want.1 { break }
@@ -52,6 +66,41 @@ pub fn prepare(mut s: tc.meta.Session) {
         }
     }
     let _ = go(mut s, tc.meta.OP_REFILL, 0)
+}
+
+/// Whether a thing in one of the bags is only good for selling, given how many like it came before.
+priv fn spare(c: tc.meta.Campaign, t: tc.meta.Thing, bag: u64, before: i32) -> bool {
+    match t {
+        .Good(_) => {
+            // Some quests want goods.
+            for j in c.jobs() { if j.what.aim == .Fetch(t) { return false } }
+            true
+        }
+        .Part(_) | .Ammo(_) => true,
+        // One of each kept back for a bad day.
+        .Vest(_) => bag != tc.meta.STASH || before > 0,
+        .Gun(k) => !(k is .Smg | .Carbine) || bag != tc.meta.STASH || before > 0,
+        .Mag(k) => before >= 5 || (!(k is .Smg) && (c.guns.is_empty() || c.guns[0].kind != k)),
+        _ => false,
+    }
+}
+
+/// Sells what isn't needed, so there is room for what is, and puts quest items somewhere safe.
+priv fn clear_out(mut s: tc.meta.Session) {
+    for bag in [tc.meta.STASH, tc.meta.CHEST, tc.meta.PACK] {
+        let i: u64 = 0
+        while i < s.campaign.load.bags[bag].items.len() {
+            let thing = s.campaign.load.bags[bag].items[i].item.thing
+            let at = s.campaign.load.bags[bag].items[i].spot
+            let before: i32 = 0
+            for j in 0..i { if s.campaign.load.bags[bag].items[j].item.thing == thing { before += 1 } }
+            let o = tc.meta.Order { op: tc.meta.OP_SEND, from: bag.to_i32(), x: at.x, y: at.y }
+            let gone = if thing is .Relic(_) && bag != tc.meta.STASH { s.order(o) is .Done } else if spare(s.campaign, thing, bag, before) {
+                s.order(tc.meta.Order { op: tc.meta.OP_SELL, to: if thing is .Good(_) { 2 } else { 1 }, ..o }) is .Done
+            } else { false }
+            if !gone { i += 1 }
+        }
+    }
 }
 
 /// The first offer of a thing.
@@ -72,3 +121,18 @@ priv fn stashed(mut s: tc.meta.Session, t: tc.meta.Thing, op: i32) -> bool {
 
 priv fn equip(mut s: tc.meta.Session, t: tc.meta.Thing) -> bool { stashed(mut s, t, tc.meta.OP_EQUIP) }
 priv fn fetch(mut s: tc.meta.Session, t: tc.meta.Thing) -> bool { stashed(mut s, t, tc.meta.OP_SEND) }
+
+/// Plays a campaign from the start until it has been won or `raids` have been played. `each` is told about
+/// every raid before the report is clicked away.
+pub fn campaign(mut s: tc.meta.Session, sides: bool, raids: i32, each: (tc.meta.Session) -> ()) {
+    for _ in 0..raids {
+        prepare(mut s, sides)
+        let map = target(s.campaign)
+        if !go(mut s, tc.meta.OP_DEPLOY, map.id()) { return }
+        let log = std.bytes.Bytes.new()
+        play_raid(mut s, tc.sim.RAID_TICKS + 1, mut log)
+        each(s)
+        leave(mut s)
+        if s.campaign.ended { return }
+    }
+}

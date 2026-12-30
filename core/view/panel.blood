@@ -19,6 +19,7 @@ pub struct Panel {
     pub goods: Vec<GoodsView>
     pub ticks: u64
     pub kills: i32
+    pub map: str
 }
 
 @derive(std.Json)
@@ -174,15 +175,34 @@ priv fn exit_place(w: tc.sim.World, e: tc.sim.Way) -> str {
 }
 
 priv fn exit_note(w: tc.sim.World, e: tc.sim.Way) -> str {
-    match e {
-        .Gate => "always open",
-        .Drain => if w.usable(e) {
-            let left = (tc.sim.DRAIN_SHUTS - w.tick) / 60
+    match w.map.rule(e) {
+        .Open => "always open",
+        .Until(tick) => if w.usable(e) {
+            let left = (tick - w.tick) / 60
             let tens = if left % 60 < 10 { "0" } else { "" }
             "floods in ${left / 60}:$tens${left % 60}"
         } else { "flooded" },
-        .Truck => "costs goods worth ${tc.sim.FARE}",
+        .Fare(price) => "costs goods worth $price",
+        .Boss => if !w.finale { "sealed" } else if w.usable(e) { "open: go!" } else { "held by ${tc.content.BOSS_NAME}" },
     }
+}
+
+/// Where a goal is to be done, from where the player stands.
+priv fn job_place(w: tc.sim.World, j: tc.sim.Job) -> str {
+    if j.spot(w.map) is .Some(at) { return way_to(w, at.x / tc.sim.TILE, at.y / tc.sim.TILE) }
+    if !j.done() && j.what.map() is .Some(m) && m != w.map { return "at ${m.name()}" }
+    ""
+}
+
+priv fn jobs(w: tc.sim.World) -> Vec<JobView> {
+    let all: Vec<JobView> = []
+    if w.finale {
+        let boss = w.boss()
+        let place = match boss { .Some(s) => way_to(w, s.x / tc.sim.TILE, s.y / tc.sim.TILE), .None => "" }
+        all.push(JobView { text: "Kill ${tc.content.BOSS_NAME} and walk out through the gate", have: if boss.is_none() { 1 } else { 0 }, count: 1, place })
+    }
+    for j in w.jobs { all.push(JobView { text: j.what.text(), have: j.have, count: j.what.count, place: job_place(w, j) }) }
+    all
 }
 
 pub fn panel(w: tc.sim.World) -> str {
@@ -197,11 +217,10 @@ pub fn panel(w: tc.sim.World) -> str {
         let count = l.count(.Good(g))
         if count > 0 { goods.push(GoodsView { name: tc.meta.Thing.Good(g).name(), count }) }
     }
-    let exits = [ExitView { name: e.name(), open: w.usable(e), note: exit_note(w, e), place: exit_place(w, e) } for e in tc.sim.WAYS]
-    let jobs = [JobView { text: j.what.text(), have: j.have, count: j.what.count, place: if j.spot() is .Some(at) { way_to(w, at.x / tc.sim.TILE, at.y / tc.sim.TILE) } else { "" } } for j in w.jobs]
+    let exits = [ExitView { name: w.map.way(e), open: w.usable(e), note: exit_note(w, e), place: exit_place(w, e) } for e in tc.sim.WAYS]
     let flat = tc.meta.Spot { x: 0, y: 0 }
     let guns: Vec<ItemView> = []
     for g in w.rig.guns { guns.push(item_view(tc.meta.Item.of_gun(g.clone()), flat, false)) }
     let armour = w.player.armour
-    std.json.encode(Panel { bags, guns, held: w.rig.held, armour: if armour.class == 0 { .None } else { .Some(item_view(tc.meta.Item.vest(armour), flat, false)) }, exits, jobs, worth: w.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills })
+    std.json.encode(Panel { bags, guns, held: w.rig.held, armour: if armour.class == 0 { .None } else { .Some(item_view(tc.meta.Item.vest(armour), flat, false)) }, exits, jobs: jobs(w), worth: w.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills, map: w.map.name() })
 }

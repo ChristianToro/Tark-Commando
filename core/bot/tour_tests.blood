@@ -7,8 +7,8 @@ test "the bot plays a campaign: it trades, does quests, dies and carries on" {
     for seed: u64 in 1..4 {
         let s = tc.meta.Session.of(tc.meta.Campaign.new(seed))
         for _ in 0..8 {
-            prepare(mut s)
-            assert s.order(tc.meta.Order { op: tc.meta.OP_DEPLOY }) is .Done
+            prepare(mut s, true)
+            assert s.order(tc.meta.Order { op: tc.meta.OP_DEPLOY, to: target(s.campaign).id() }) is .Done
             let log = std.bytes.Bytes.new()
             play_raid(mut s, 30_000, mut log)
             assert !s.campaign.in_raid
@@ -16,8 +16,36 @@ test "the bot plays a campaign: it trades, does quests, dies and carries on" {
             leave(mut s)
             assert s.raid.is_empty()
         }
-        prepare(mut s)
+        prepare(mut s, true)
         for q in s.campaign.quests { if q.done { handed += 1 } }
     }
     assert out >= 6 && died >= 1 && handed >= 3
+}
+
+test "the bot wins the campaign from a new save, on the main quests alone" {
+    for seed: u64 in 1..7 {
+        let s = tc.meta.Session.of(tc.meta.Campaign.new(seed))
+        let deaths: i32 = 0
+        campaign(mut s, false, 40) { x => if !(x.raid[0].phase is .Out) { deaths += 1 } }
+        assert s.campaign.ended && s.campaign.finale() && s.campaign.raids - deaths >= 7
+        for q in s.campaign.quests { assert q.done && q.id <= 7 }
+        // It can all be picked up again from the save.
+        let .Some(again) = tc.meta.Campaign.load(s.campaign.save()) else { fail NotFound {} }
+        assert again.ended && again.save() == s.campaign.save()
+    }
+}
+
+test "the optional quests can be done too" {
+    let s = tc.meta.Session.of(tc.meta.Campaign.new(1))
+    campaign(mut s, true, 40) { _ => () }
+    // The finale waits for nobody, so carry on until the rest are in.
+    for _ in 0..40 {
+        prepare(mut s, true)
+        if s.campaign.quests.filter({ q => q.done }).len() == 10 { return }
+        assert s.order(tc.meta.Order { op: tc.meta.OP_DEPLOY, to: tc.content.Map.Yard.id() }) is .Done
+        let log = std.bytes.Bytes.new()
+        play_raid(mut s, 28_801, mut log)
+        leave(mut s)
+    }
+    assert false
 }

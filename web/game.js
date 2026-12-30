@@ -1,7 +1,7 @@
 // Wraps the tc_* exports. Runs unchanged in the browser and in Node, so tests use the real one.
 
 export const INPUT_BYTES = 16;
-const FRAME_VERSION = 6;
+const FRAME_VERSION = 7;
 const SOUNDS = 25;
 const ORDER_BYTES = 32;
 
@@ -57,9 +57,9 @@ export class Game {
     return verdict;
   }
 
-  // Opens a practice raid. `crowd` opens the stress test with that many enemies.
-  open(seed, crowd = 0) {
-    if (!this.load(crowd ? `crowd ${seed} ${crowd}` : `practice ${seed}`)) throw new Error('tc_open failed');
+  // Opens a practice raid on a map (`Map.id`). `crowd` opens the stress test with that many enemies.
+  open(seed, crowd = 0, map = 0) {
+    if (!this.load(crowd ? `crowd ${seed} ${crowd}` : `practice ${seed} ${map}`)) throw new Error('tc_open failed');
   }
 
   // `cmd` is one action on the bag screen (bags.js), or 0. Returns false if there is no raid on.

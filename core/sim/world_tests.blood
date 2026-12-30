@@ -273,3 +273,15 @@ test "input survives its byte encoding" {
     assert log.len() == INPUT_BYTES
     assert Input.read(log.view_of(), 0) == i
 }
+
+test "water stops feet, but not sight or bullets" {
+    let w = room(["#######", "#..S..#", "#.....#", "#~~~~~#", "#~~~~~#", "#..P..#", "#######"])
+    w.foes[0].body.hp = [20, 9000, 9000, 9000, 9000]
+    let y = w.player.y
+    hold(mut w, BTN_UP, 60)
+    assert w.player.y > 5 * TILE && w.player.y <= y
+    assert w.grid.sees(w.player.x, w.player.y, w.foes[0].x, w.foes[0].y)
+    let whole = w.foes[0].body.missing()
+    hold(mut w, BTN_FIRE, 60)
+    assert w.foes[0].body.missing() > whole
+}

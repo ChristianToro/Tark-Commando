@@ -1,0 +1,55 @@
+/// The maps, as a table: what each is called, when it opens, and what its ways out ask for.
+namespace tc.content
+
+@derive(Copy, Eq, Show)
+pub enum Map { Yard, Station, Cordon }
+
+pub const MAPS: [Map; 3] = [.Yard, .Station, .Cordon]
+
+pub fn Map.id(m: Map) -> i32 { match m { .Yard => 0, .Station => 1, .Cordon => 2 } }
+pub fn Map.name(m: Map) -> str { match m { .Yard => "Freight Yard", .Station => "Pump Station", .Cordon => "Cordon Gate" } }
+
+pub fn map_of(id: i32) -> Option<Map> {
+    for m in MAPS { if m.id() == id { return .Some(m) } }
+    .None
+}
+
+pub fn Map.text(m: Map) -> str { match m { .Yard => FREIGHT_YARD.clone(), .Station => PUMP_STATION.clone(), .Cordon => CORDON_GATE.clone() } }
+
+pub fn Map.reserves(m: Map) -> Vec<Reserve> {
+    match m { .Yard => [r for r in FREIGHT_YARD_RESERVES], .Station => [r for r in PUMP_STATION_RESERVES], .Cordon => [r for r in CORDON_GATE_RESERVES] }
+}
+
+/// The quest that has to be done before anyone will take you there. 0 is none.
+pub fn Map.after(m: Map) -> i32 { match m { .Yard => 0, .Station => 4, .Cordon => 6 } }
+
+/// What a way out asks for.
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    Open
+    /// Shuts this many ticks in.
+    Until(u64)
+    /// Goods worth this much.
+    Fare(i32)
+    /// The way out of the Strip: open once the boss is dead, and only in the finale.
+    Boss
+}
+
+pub fn Rule.id(r: Rule) -> i32 { match r { .Open => 0, .Until(_) => 1, .Fare(_) => 2, .Boss => 3 } }
+
+/// Every map has one of each `Way`, at least one of them open to anybody.
+pub fn Map.rule(m: Map, e: tc.sim.Way) -> Rule {
+    match m {
+        .Yard => match e { .Gate => .Open, .Drain => .Until(4 * 3600), .Truck => .Fare(300) },
+        .Station => match e { .Gate => .Open, .Drain => .Until(5 * 3600), .Truck => .Fare(400) },
+        .Cordon => match e { .Gate => .Boss, .Drain => .Open, .Truck => .Fare(500) },
+    }
+}
+
+pub fn Map.way(m: Map, e: tc.sim.Way) -> str {
+    match m {
+        .Yard => match e { .Gate => "North gate", .Drain => "Storm drain", .Truck => "Smuggler's truck" },
+        .Station => match e { .Gate => "Service tunnel", .Drain => "Outfall pipe", .Truck => "Fishing boat" },
+        .Cordon => match e { .Gate => "The cordon gate", .Drain => "Hole in the fence", .Truck => "Bribed patrol" },
+    }
+}

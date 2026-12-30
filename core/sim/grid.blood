@@ -21,6 +21,7 @@ pub const T_CRATE: u8 = 10
 pub const T_SANDBAG: u8 = 11
 pub const T_GATE: u8 = 12
 pub const T_FENCE: u8 = 13
+pub const T_WATER: u8 = 14
 
 pub struct Grid {
     pub w: i32
@@ -45,6 +46,7 @@ pub fn Grid.at(g: Grid, tx: i32, ty: i32) -> u8 {
 pub fn Grid.blocks(g: Grid, tx: i32, ty: i32, what: Block) -> bool {
     let t = g.at(tx, ty)
     if t < T_WALL { return false }
+    if t == T_WATER { return what is .Feet }
     match what {
         .Feet => true,
         .Shot => t != T_FENCE,
@@ -163,6 +165,7 @@ priv fn tile_of(c: u8) -> Option<u8> {
         's' => .Some(T_SANDBAG),
         'f' => .Some(T_FENCE),
         'G' => .Some(T_GATE),
+        '~' => .Some(T_WATER),
         _ => .None,
     }
 }
@@ -174,6 +177,7 @@ priv fn foe_of(c: u8) -> Option<tc.content.FoeKind> {
         'C' => .Some(.Custodian),
         'M' => .Some(.Marksman),
         'N' => .Some(.Nest),
+        'B' => .Some(.Boss),
         _ => .None,
     }
 }

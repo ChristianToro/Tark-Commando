@@ -25,9 +25,9 @@ pub struct Progress {
 
 /// How the last raid ended, or was found to have ended when the save was opened.
 @derive(Copy, Eq, Show)
-pub enum News { None, Out, Dead, Late, Abandoned, Recovered }
+pub enum News { None, Out, Dead, Late, Abandoned, Recovered, Free }
 
-pub fn News.id(n: News) -> i32 { match n { .None => 0, .Out => 1, .Dead => 2, .Late => 3, .Abandoned => 4, .Recovered => 5 } }
+pub fn News.id(n: News) -> i32 { match n { .None => 0, .Out => 1, .Dead => 2, .Late => 3, .Abandoned => 4, .Recovered => 5, .Free => 6 } }
 
 pub struct Campaign {
     pub seed: u64
@@ -41,6 +41,10 @@ pub struct Campaign {
     /// A raid has begun and hasn't been settled. What is carried is what was taken in.
     pub in_raid: bool = false
     pub news: News = .None
+    /// The notes read so far.
+    pub notes: Vec<i32> = []
+    /// The player has walked out through the cordon gate.
+    pub ended: bool = false
 }
 
 pub fn Campaign.empty(seed: u64) -> Campaign {
@@ -66,20 +70,20 @@ pub fn Campaign.new(seed: u64) -> Campaign {
 
 /// What came of an order.
 @derive(Copy, Eq, Show)
-pub enum Verdict { Done, Money, Room, Locked, Unwanted, Unfit, Nothing, Raid, Unfinished }
+pub enum Verdict { Done, Money, Room, Locked, Unwanted, Unfit, Nothing, Raid, Unfinished, Closed }
 
-pub const VERDICTS: [Verdict; 9] = [.Done, .Money, .Room, .Locked, .Unwanted, .Unfit, .Nothing, .Raid, .Unfinished]
+pub const VERDICTS: [Verdict; 10] = [.Done, .Money, .Room, .Locked, .Unwanted, .Unfit, .Nothing, .Raid, .Unfinished, .Closed]
 
 /// Zero is left for a bad handle.
 pub fn Verdict.id(v: Verdict) -> u32 {
-    match v { .Done => 1, .Money => 2, .Room => 3, .Locked => 4, .Unwanted => 5, .Unfit => 6, .Nothing => 7, .Raid => 8, .Unfinished => 9 }
+    match v { .Done => 1, .Money => 2, .Room => 3, .Locked => 4, .Unwanted => 5, .Unfit => 6, .Nothing => 7, .Raid => 8, .Unfinished => 9, .Closed => 10 }
 }
 
 pub fn Verdict.text(v: Verdict) -> str {
     match v {
         .Done => "", .Money => "Not enough scrip", .Room => "No room for that", .Locked => "They don't trust you with that yet",
         .Unwanted => "They don't want that", .Unfit => "That doesn't fit", .Nothing => "Nothing to do", .Raid => "Not during a raid",
-        .Unfinished => "That isn't finished yet",
+        .Unfinished => "That isn't finished yet", .Closed => "Nobody will take you there yet",
     }
 }
 
@@ -96,6 +100,7 @@ pub const OP_FIT: i32 = 8
 pub const OP_UNFIT: i32 = 9
 pub const OP_ACCEPT: i32 = 10
 pub const OP_HAND_IN: i32 = 11
+/// To the map `to`.
 pub const OP_DEPLOY: i32 = 12
 pub const OP_UNLOAD: i32 = 13
 /// Fill every magazine carried, from loose rounds in the stash first and then the shop.
@@ -499,10 +504,32 @@ pub fn Campaign.jobs(c: Campaign) -> Vec<tc.sim.Job> {
     all
 }
 
+/// How many of the main quests are done.
+pub fn Campaign.progress(c: Campaign) -> i32 {
+    let n: i32 = 0
+    for q in tc.content.quests() { if q.main && c.finished(q.id) { n += 1 } }
+    n
+}
+
+/// Whether the main quests are all done, which puts the boss at the gate.
+pub fn Campaign.finale(c: Campaign) -> bool {
+    for q in tc.content.quests() { if q.main && !c.finished(q.id) { return false } }
+    true
+}
+
+pub fn Campaign.open(c: Campaign, m: tc.content.Map) -> bool { m.after() == 0 || c.finished(m.after()) }
+
+priv fn Campaign.mission(c: Campaign, map: tc.content.Map) -> tc.sim.Mission {
+    let notes: Vec<i32> = []
+    for n in tc.content.notes() { if !c.notes.contains(n.id) { notes.push(n.id) } }
+    tc.sim.Mission { map, finale: map is .Cordon && c.finale(), jobs: c.jobs(), notes }
+}
+
 /// Starts a raid with a copy of what is carried, so the campaign still holds what was taken in if the
-/// game crashes. Someone with no gun is lent one.
-pub fn Campaign.deploy(mut c: Campaign) -> Option<tc.sim.World> {
-    if c.in_raid { return .None }
+/// game crashes. Someone with no gun is lent one. None if the map isn't open, or if there is no room for
+/// rounds that no longer fit.
+pub fn Campaign.deploy(mut c: Campaign, map: tc.content.Map) -> Option<tc.sim.World> {
+    if c.in_raid || !c.open(map) { return .None }
     // Spare magazines take the size of the gun they are for.
     let next = c.clone()
     let out: Vec<tc.content.Round> = []
@@ -526,7 +553,7 @@ pub fn Campaign.deploy(mut c: Campaign) -> Option<tc.sim.World> {
         for _ in 0..2 { load.keep(Item.mag(.Pistol, .NineScrap, 15)) }
         load.keep(Item.of(.Cure(.Bandage), 1))
     }
-    .Some(tc.sim.World.raid(std.rand.splitmix_word(c.seed, c.raids.to_u64()), tc.sim.Rig.of(guns, load), c.armour, c.jobs()))
+    .Some(tc.sim.World.raid(std.rand.splitmix_word(c.seed, c.raids.to_u64()), c.mission(map), tc.sim.Rig.of(guns, load), c.armour))
 }
 
 priv fn Campaign.lose_everything(mut c: Campaign) {
@@ -535,7 +562,7 @@ priv fn Campaign.lose_everything(mut c: Campaign) {
     for b in [CHEST, PACK] { c.load.bags[b].items.clear() }
 }
 
-/// Takes in the result of a raid. Kills and marked places count even for the dead; the rest takes
+/// Takes in the result of a raid. Kills, marked places and notes count even for the dead; the rest takes
 /// getting out.
 pub fn Campaign.settle(mut c: Campaign, w: tc.sim.World) {
     if !c.in_raid || w.phase is .Playing { return }
@@ -548,6 +575,12 @@ pub fn Campaign.settle(mut c: Campaign, w: tc.sim.World) {
         for b in [CHEST, PACK] { c.load.bags[b] = w.rig.load.bags[b].clone() }
     } else {
         c.lose_everything()
+    }
+    for i in w.found { if !c.notes.contains(i) { c.notes.push(i) } }
+    // Only the finale opens the way out of the Strip.
+    if out && !c.ended && w.left_by is .Some(e) && w.map.rule(e) is .Boss {
+        c.ended = true
+        c.news = .Free
     }
     for j in w.jobs {
         let .Some(at) = c.taken(j.quest) else { continue }

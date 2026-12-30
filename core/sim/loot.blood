@@ -135,6 +135,11 @@ priv fn Loot.body(f: Foe, mut rng: std.rand.Rng) -> Loot {
             put(mut b, tc.meta.Item.mag(.Battle, .SevenBall, 20))
             if chance(mut rng, 50) { some(mut b, .Good(any_goods(mut rng)), 1) }
         }
+        .Boss => {
+            dropped_gun(mut b, mut rng, 100, .Carbine, .FiveAp)
+            some(mut b, .Good(.Watch), 1)
+            some(mut b, .Good(.Papers), 1)
+        }
     }
     Loot { x: f.x, y: f.y, kind: .Body, bag: b, search: LootKind.Body.ticks() }
 }
@@ -351,22 +356,17 @@ pub fn World.settle(mut w: World) {
     }
 }
 
-/// The ways out of a raid.
+/// The ways out of a raid. Every map has all three, under other names and rules: see core/content/maps.blood.
 @derive(Copy, Eq, Show)
 pub enum Way { Gate, Drain, Truck }
 
 pub const WAYS: [Way; 3] = [.Gate, .Drain, .Truck]
 
 pub fn Way.id(e: Way) -> i32 { match e { .Gate => 0, .Drain => 1, .Truck => 2 } }
-pub fn Way.name(e: Way) -> str { match e { .Gate => "North gate", .Drain => "Storm drain", .Truck => "Smuggler's truck" } }
 pub fn Way.tile(e: Way) -> u8 { match e { .Gate => T_EXIT, .Drain => T_DRAIN, .Truck => T_TRUCK } }
 
 /// The raid is lost when this runs out.
 pub const RAID_TICKS: u64 = 8 * 3600
-/// The storm drain floods this far in.
-pub const DRAIN_SHUTS: u64 = 4 * 3600
-/// The driver wants goods worth this much.
-pub const FARE: i32 = 300
 /// How long to hold out at an exit.
 pub const LEAVE_TICKS: i32 = 180
 
@@ -378,7 +378,7 @@ pub fn World.way_here(w: World) -> Option<Way> {
 }
 
 pub fn World.usable(w: World, e: Way) -> bool {
-    match e { .Gate => true, .Drain => w.tick < DRAIN_SHUTS, .Truck => w.rig.load.goods() >= FARE }
+    match w.map.rule(e) { .Open => true, .Until(tick) => w.tick < tick, .Fare(price) => w.rig.load.goods() >= price, .Boss => w.finale && w.boss().is_none() }
 }
 
 /// Counts down at an exit, and leaves at the end of it.
@@ -394,7 +394,8 @@ pub fn World.try_leaving(mut w: World) {
     }
     w.leaving += 1
     if w.leaving < LEAVE_TICKS { return }
-    if e is .Truck { let _ = w.rig.load.pay(FARE) }
+    if w.map.rule(e) is .Fare(price) { let _ = w.rig.load.pay(price) }
+    w.left_by = .Some(e)
     w.end(.Out)
 }
 

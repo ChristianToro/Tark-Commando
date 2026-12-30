@@ -42,6 +42,7 @@ priv fn Foe.set(mut s: Foe, mood: Mood, ticks: i32) {
 pub fn World.hurt_foe(mut w: World, i: u64, zone: Zone, amount: i32, push: tc.math.Vec2) {
     let s = w.foes[i]
     let info = s.kind.info()
+    let before = s.body.percent(1)
     s.body.hurt(zone, amount)
     s.hurt = 5
     if info.walk > 0 { let _ = slide(w.grid, mut s.x, mut s.y, push.x * 3 / 4, push.y * 3 / 4) }
@@ -54,9 +55,12 @@ pub fn World.hurt_foe(mut w: World, i: u64, zone: Zone, amount: i32, push: tc.ma
         w.foes[i] = s
         w.leave_body(s)
         w.scare_near(s.x, s.y)
+        // Everyone in earshot of the gate hears it open.
+        if s.kind is .Boss { w.fx.cue(.Alarm, w.player.x, w.player.y, w.tick) }
         return
     }
     w.fx.cue(.HitBody, s.x, s.y, w.tick)
+    if s.kind is .Boss { w.call_guards(before, s.body.percent(1)) }
     // Being shot gives away where it came from.
     let unaware = s.mood is .Patrol | .Search | .Investigate
     if unaware { s.known = tc.math.Vec2 { x: w.player.x, y: w.player.y } }
@@ -68,6 +72,20 @@ pub fn World.hurt_foe(mut w: World, i: u64, zone: Zone, amount: i32, push: tc.ma
         s.set(.Engage, w.rng.range_i32(10, 30))
     }
     w.foes[i] = s
+}
+
+/// The boss, while alive.
+pub fn World.boss(w: World) -> Option<Foe> {
+    for s in w.foes { if s.kind is .Boss && !(s.mood is .Dead) { return .Some(s) } }
+    .None
+}
+
+/// Sends for help each time the boss drops past a third of his strength.
+priv fn World.call_guards(mut w: World, before: i32, now: i32) {
+    for i in 0..tc.content.GUARDS.len() {
+        let line = 66 - 33 * i.to_i32()
+        if before > line && now <= line { for r in tc.content.GUARDS[i] { w.reserves.push(r) } }
+    }
 }
 
 /// Seeing a neighbour die sends some of them running.
@@ -301,19 +319,28 @@ priv fn World.foe_shot(mut w: World, mut s: Foe, info: tc.content.FoeInfo) {
     let v = tc.math.nudge(s.face, w.rng.range_i32(-wide, wide + 1))
     w.bullets.push(Bullet { x: s.x, y: s.y, v, speed: info.speed, by: s.kind })
     w.fx.flash(s.x + tc.math.along(v.x, MUZZLE), s.y + tc.math.along(v.y, MUZZLE))
-    w.fx.cue(match s.kind { .Stray | .Raider | .Custodian => .StrayShot, .Marksman => .ShotHeavy, .Nest => .ShotRifle }, s.x, s.y, w.tick)
+    w.fx.cue(match s.kind { .Stray | .Raider | .Custodian => .StrayShot, .Marksman => .ShotHeavy, .Nest | .Boss => .ShotRifle }, s.x, s.y, w.tick)
     s.shots -= 1
     s.timer = info.gap
     if s.shots > 0 { return }
     s.set(.Engage, w.rng.range_i32(info.rest.0, info.rest.1))
     let choice = w.rng.below(4)
     if s.kind is .Raider && choice == 0 && w.flank(mut s) { return }
+    if s.kind is .Boss && choice < 2 { w.lob(s) }
     if (s.kind is .Raider && choice < 3) || (s.kind is .Marksman && choice < 2) {
         w.take_cover(mut s)
         return
     }
     // Step sideways after shooting.
     s.go = if choice % 2 == 0 { tc.math.Vec2 { x: -v.y, y: v.x } } else { tc.math.Vec2 { x: v.y, y: -v.x } }
+}
+
+/// Throws a grenade at where the player was last seen.
+priv fn World.lob(mut w: World, s: Foe) {
+    let far = tc.math.length(s.known.x - s.x, s.known.y - s.y)
+    if far > THROW_RANGE * 5 / 4 { return }
+    w.grenades.push(Grenade { from: tc.math.Vec2 { x: s.x, y: s.y }, to: s.known, flight: 20 + far / (5 * PX), hostile: true })
+    w.fx.cue(.Throw, s.x, s.y, w.tick)
 }
 
 /// Pushes overlapping enemies apart so a group stays readable.

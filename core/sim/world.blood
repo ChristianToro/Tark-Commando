@@ -49,6 +49,7 @@ priv const MUZZLE: i32 = 11 * PX
 priv const THROW_EVERY: i32 = 30
 pub const THROW_RANGE: i32 = 150 * PX
 priv const FUSE_AFTER_LANDING: i32 = 10
+priv const HOSTILE_FUSE: i32 = 50
 priv const BLAST_RADIUS: i32 = 46 * PX
 priv const BLAST_DAMAGE: i32 = 150
 
@@ -132,7 +133,7 @@ pub fn Foe.spawn(s: Spawn, timer: i32) -> Foe {
     let armour = match s.kind {
         .Stray => if s.plated { Armour.plates() } else { Armour {} },
         .Raider => Armour.vest(),
-        .Custodian => Armour.heavy(),
+        .Custodian | .Boss => Armour.heavy(),
         .Marksman | .Nest => Armour {},
     }
     Foe { kind: s.kind, x: s.x, y: s.y, face: down, go: down, body: Body.of(s.kind.info().body), timer, armour, known: at, goal: at }
@@ -156,10 +157,25 @@ pub struct Grenade {
     pub to: tc.math.Vec2
     pub age: i32 = 0
     pub flight: i32
+    /// Thrown at the player. It leaves its own side alone, and lies there long enough to run from.
+    pub hostile: bool = false
+}
+
+/// What a raid is for.
+pub struct Mission {
+    pub map: tc.content.Map
+    /// The boss is at the gate.
+    pub finale: bool = false
+    /// What the player's quests want done here.
+    pub jobs: Vec<Job> = []
+    /// The notes nobody has read yet.
+    pub notes: Vec<i32> = []
 }
 
 pub struct World {
     pub seed: u64
+    pub map: tc.content.Map
+    pub finale: bool
     pub tick: u64
     pub rng: std.rand.Rng
     pub phase: Phase
@@ -192,6 +208,12 @@ pub struct World {
     pub jobs: Vec<Job>
     /// Ticks spent marking a place.
     pub marking: i32
+    /// Notes still lying about, those read in this raid, and ticks left of saying so.
+    pub leaves: Vec<Leaf>
+    pub found: Vec<i32>
+    pub reading: i32
+    /// The exit taken, once out.
+    pub left_by: Option<Way>
     /// Part of a campaign: it is played once, and then `over` says the player has seen the end of it.
     pub once: bool
     pub over: bool
@@ -201,21 +223,24 @@ pub struct World {
 }
 
 /// The practice raid: every gun, nothing at stake, and it starts again when it ends.
-pub fn World.new(seed: u64) -> World { World.build(seed, Rig.sampler(), Armour {}, []) }
+pub fn World.new(seed: u64) -> World { World.practice(seed, .Yard) }
+
+/// The same on any map, with the boss if there is one.
+pub fn World.practice(seed: u64, map: tc.content.Map) -> World { World.build(seed, Mission { map, finale: map is .Cordon }, Rig.sampler(), Armour {}) }
 
 /// A raid in a campaign.
-pub fn World.raid(seed: u64, move rig: Rig, armour: Armour, move jobs: Vec<Job>) -> World {
-    let w = World.build(seed, rig, armour, jobs)
+pub fn World.raid(seed: u64, move m: Mission, move rig: Rig, armour: Armour) -> World {
+    let w = World.build(seed, m, rig, armour)
     w.once = true
     w.place_relics()
     w
 }
 
-priv fn World.build(seed: u64, move rig: Rig, armour: Armour, move jobs: Vec<Job>) -> World {
-    let level = Level.parse(tc.content.FREIGHT_YARD)
+priv fn World.build(seed: u64, move m: Mission, move rig: Rig, armour: Armour) -> World {
+    let level = Level.parse(m.map.text())
     let rng = std.rand.seeded(seed)
     let foes: Vec<Foe> = Vec.with_capacity<Foe>(level.foes.len())
-    for s in level.foes { foes.push(Foe.spawn(s, rng.range_i32(30, 150))) }
+    for s in level.foes { if !(s.kind is .Boss) || m.finale { foes.push(Foe.spawn(s, rng.range_i32(30, 150))) } }
     let loots: Vec<Loot> = Vec.with_capacity<Loot>(level.caches.len() + level.foes.len())
     // Its own random stream, so a change to the loot tables can't change how a fight goes.
     let luck = std.rand.seeded(seed ^ 0x1007)
@@ -223,6 +248,8 @@ priv fn World.build(seed: u64, move rig: Rig, armour: Armour, move jobs: Vec<Job
     let start = level.player
     let w = World {
         seed
+        map: m.map
+        finale: m.finale
         tick: 0
         rng
         phase: .Playing
@@ -243,15 +270,20 @@ priv fn World.build(seed: u64, move rig: Rig, armour: Armour, move jobs: Vec<Job
         grab: false
         screen: false
         leaving: 0
-        reserves: [r for r in tc.content.FREIGHT_YARD_RESERVES]
+        reserves: m.map.reserves()
         alarm: 0
         brought: 0
-        jobs
+        jobs: m.jobs.clone()
         marking: 0
+        leaves: []
+        found: []
+        reading: 0
+        left_by: .None
         once: false
         over: false
         fx: Fx.new(seed)
     }
+    w.place_notes(m.notes)
     w.brought = w.worth()
     w.cam = w.camera_goal()
     w
@@ -291,7 +323,7 @@ priv fn World.restart(mut w: World) {
     let cues = w.fx.next_cue
     let buttons = w.prev_buttons
     let aim = w.aim
-    w = World.new(w.seed)
+    w = World.practice(w.seed, w.map)
     w.fx.next_cue = cues
     w.prev_buttons = buttons
     w.aim = aim
@@ -406,6 +438,7 @@ priv fn World.step_player(mut w: World, held: u32, fresh: u32, cmd: u32) {
     if throwing { w.throw_grenade(std.num.min(tc.math.length(aim_dx, aim_dy), THROW_RANGE)) }
     w.settle()
     w.visit()
+    w.read_notes()
     w.try_leaving()
 }
 
@@ -571,31 +604,33 @@ priv fn World.throw_grenade(mut w: World, dist: i32) {
 }
 
 /// Grenades fly over everything and go off shortly after landing.
-priv fn World.step_grenades(mut w: World) {
+pub fn World.step_grenades(mut w: World) {
     let i: u64 = 0
     while i < w.grenades.len() {
         w.grenades[i].age += 1
         let g = w.grenades[i]
-        if g.age >= g.flight + FUSE_AFTER_LANDING {
+        if g.age >= g.flight + (if g.hostile { HOSTILE_FUSE } else { FUSE_AFTER_LANDING }) {
             let _ = w.grenades.swap_remove(i) ?? g
-            w.explode(g.to.x, g.to.y)
+            w.blast(g.to.x, g.to.y, g.hostile)
         } else {
             i += 1
         }
     }
 }
 
-pub fn World.explode(mut w: World, x: i32, y: i32) {
+pub fn World.explode(mut w: World, x: i32, y: i32) { w.blast(x, y, false) }
+
+priv fn World.blast(mut w: World, x: i32, y: i32, hostile: bool) {
     w.fx.explosion(x, y)
     w.fx.cue(.Explosion, x, y, w.tick)
     // Bodies first, so cover that this blast breaks still protects from it.
     for i in 0..w.foes.len() {
         let s = w.foes[i]
-        if s.mood is .Dead { continue }
+        if s.mood is .Dead || hostile { continue }
         let hurt = w.blast_at(x, y, s.x, s.y)
         if hurt > 0 { w.hurt_foe(i, .Thorax, hurt * 5 / 6, tc.math.direction(s.x - x, s.y - y)) }
     }
-    // Your own grenades hurt less, but they do hurt.
+    // Grenades hurt the player less, their own included, but they do hurt.
     let own = w.blast_at(x, y, w.player.x, w.player.y) / 2
     if own > 0 { w.blast_player(own) }
     for ty in (y - BLAST_RADIUS) / TILE..=(y + BLAST_RADIUS) / TILE {
@@ -715,7 +750,7 @@ pub fn World.hash(w: World) -> u64 {
     h = tc.math.mix(h, w.grenades.len())
     for g in w.grenades {
         h = hash_vec(hash_vec(h, g.from), g.to)
-        h = tc.math.mix_i32(tc.math.mix_i32(h, g.age), g.flight)
+        for v in [g.age, g.flight, if g.hostile { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
     }
     h = tc.math.mix(h, w.loots.len())
     for l in w.loots {
@@ -725,6 +760,10 @@ pub fn World.hash(w: World) -> u64 {
     h = tc.math.mix(h, match w.open { .Some(i) => i + 1, .None => 0 })
     h = tc.math.mix(h, (if w.grab { 1 } else { 0 }) + (if w.screen { 2 } else { 0 }))
     for j in w.jobs { h = tc.math.mix_i32(tc.math.mix_i32(h, j.quest), j.have) }
+    h = tc.math.mix_i32(tc.math.mix_i32(h, w.map.id()), if w.finale { 1 } else { 0 })
+    h = tc.math.mix(tc.math.mix(h, w.leaves.len()), w.found.len())
+    for i in w.found { h = tc.math.mix_i32(h, i) }
+    h = tc.math.mix_i32(tc.math.mix_i32(h, w.reading), match w.left_by { .Some(e) => e.id(), .None => -1 })
     h = tc.math.mix(h, w.reserves.len())
     for r in w.reserves {
         let due: u64 = match r.trigger { .Row(row) => row.to_u64() * 2 + 1, .After(tick) => tick * 2 }

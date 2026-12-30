@@ -14,11 +14,19 @@ test "a short buffer still reports the size needed" {
 }
 
 test "every sprite drawn during a raid exists in the atlas" {
+    for m in tc.content.MAPS { check_sprites(m) }
+}
+
+priv fn check_sprites(m: tc.content.Map) {
     let art = tc.art.atlas()
-    let w = tc.sim.World.new(2)
-    let bot = tc.bot.Bot.new(w.grid, true)
+    let w = tc.sim.World.practice(2, m)
+    w.place_notes([1, 2, 3, 4, 5, 6, 7, 8])
+    // Nobody dies, so it sees the whole map, boss and all.
+    w.player.body.hp = [1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000]
+    w.player.body.full = w.player.body.hp
+    let bot = tc.bot.Bot.of(w, true)
     let out: Vec<u8> = Vec.filled<u8>(200_000, 0)
-    for t in 0..1500 {
+    for t in 0..6000 {
         w.step(bot.input(w))
         if t % 5 != 0 { continue }
         assert frame(w, mut out) <= out.len()

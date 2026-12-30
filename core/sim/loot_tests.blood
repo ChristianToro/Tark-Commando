@@ -182,7 +182,7 @@ test "leaving takes holding out at the exit" {
 test "the drain floods, and the truck has to be paid" {
     let w = room(YARD)
     stand_on(mut w, 1, 7)
-    w.tick = DRAIN_SHUTS - 100
+    w.tick = 4 * 3600 - 100
     hold(mut w, 0, 300)
     assert w.phase is .Playing && w.leaving == 0
     stand_on(mut w, 7, 7)

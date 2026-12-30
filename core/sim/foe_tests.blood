@@ -175,3 +175,47 @@ test "a crowd stays out of walls and off each other's budget" {
     for f in w.foes { assert !w.grid.hits_body(f.x, f.y, BODY_HALF) }
     assert w.phase is .Playing
 }
+
+test "the boss calls for help twice, and his grenades spare his own side" {
+    let w = scene(OPEN, "B")
+    let v = AHEAD_VEC
+    w.hurt_foe(0, .Thorax, 100, v)
+    assert w.reserves.is_empty()
+    w.hurt_foe(0, .Thorax, 50, v)
+    assert w.reserves.len() == 2
+    w.hurt_foe(0, .Thorax, 20, v)
+    assert w.reserves.len() == 2
+    w.hurt_foe(0, .Thorax, 120, v)
+    assert w.reserves.len() == 4
+    // One lands between the two of them: only the player is hurt, and only after time to run.
+    w.reserves.clear()
+    let before = w.foes[0].body.hp[1]
+    let at = tc.math.Vec2 { x: w.player.x, y: w.player.y }
+    w.foes[0].x = at.x + 20 * PX
+    w.foes[0].y = at.y
+    let kept = w.foes[0]
+    w.grenades.push(Grenade { from: at, to: at, flight: 20, hostile: true })
+    for _ in 0..69 {
+        w.step_grenades()
+        assert w.player.body.missing() == 0
+    }
+    w.step_grenades()
+    assert w.grenades.is_empty() && w.player.body.missing() > 0 && !w.player.body.dead()
+    assert kept.body.hp[1] == before && w.foes[0].body.hp[1] == before
+}
+
+test "the boss throws grenades, shoots, and can be killed" {
+    let w = scene(OPEN, "B")
+    w.player.body.hp = [90_000, 90_000, 90_000, 90_000, 90_000]
+    w.player.body.full = w.player.body.hp
+    let thrown = false
+    let shot = false
+    for _ in 0..3000 {
+        hold(mut w, 0, 1)
+        if !w.grenades.is_empty() { thrown = true }
+        if !w.bullets.is_empty() { shot = true }
+    }
+    assert thrown && shot && w.boss().is_some()
+    w.hurt_foe(0, .Thorax, 1000, AHEAD_VEC)
+    assert w.boss().is_none() && w.loots[w.loots.len() - 1].kind is .Body
+}

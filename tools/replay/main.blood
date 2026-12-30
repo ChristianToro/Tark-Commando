@@ -3,14 +3,18 @@
 ///   tc_replay hash SEED < input.log    prints "tick hash" at the start, every 500 steps and the end
 ///   tc_replay bot SEED > input.log     plays a raid with the scripted bot and writes its inputs
 ///   tc_replay campaign SEED > input.log   takes the first quest of a new campaign and plays its first raid
+///   tc_replay raid MAP < save > input.log   plays a raid on a map from a saved campaign
+///   tc_replay tour SEED                plays a whole campaign with the bot, and tells how each raid went
+///
+/// `hash` and `bot` take a map (`Map.id`) after the seed.
 namespace tc_replay
 
 priv const EVERY: u64 = 500
 priv const BOT_LIMIT: u64 = 20_000
 
-priv fn hashes(seed: u64, log: [u8]) -> str {
+priv fn hashes(seed: u64, map: tc.content.Map, log: [u8]) -> str {
     let steps = log.len() / tc.sim.INPUT_BYTES
-    let w = tc.sim.World.new(seed)
+    let w = tc.sim.World.practice(seed, map)
     let text = "0 ${w.hash()}\n"
     for i in 0..steps {
         w.step(tc.sim.Input.read(log, i * tc.sim.INPUT_BYTES))
@@ -23,14 +27,19 @@ priv fn hashes(seed: u64, log: [u8]) -> str {
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
     try {
         let args = std.os.args()
-        if args.len() != 2 || (args[0] != "hash" && args[0] != "bot" && args[0] != "campaign") {
-            std.sys.Stdio.eprintln("usage: tc_replay hash|bot|campaign SEED")
+        if args.len() < 2 || args.len() > 3 || (args[0] != "hash" && args[0] != "bot" && args[0] != "campaign" && args[0] != "tour" && args[0] != "raid") {
+            std.sys.Stdio.eprintln("usage: tc_replay hash|bot|campaign|tour SEED [MAP], or raid MAP")
             return 2
         }
         let seed = std.num.parse_u64(args[1])?
+        let map: tc.content.Map = .Yard
+        if args.len() == 3 {
+            let .Some(m) = tc.content.map_of(std.num.parse_u64(args[2])?.to_i32()) else { return 2 }
+            map = m
+        }
         if args[0] == "bot" {
             let log = std.bytes.Bytes.new()
-            let w = tc.bot.play(seed, true, BOT_LIMIT, mut log)
+            let w = tc.bot.play_on(map, 2, seed, true, BOT_LIMIT, mut log)
             std.sys.Stdio.eprintln("${w.phase} after ${w.tick} ticks, ${w.kills} kills")
             std.sys.Stdio.write_out(log.view_of())?
         } else if args[0] == "campaign" {
@@ -41,9 +50,29 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
             tc.bot.play_raid(mut s, 30_000, mut log)
             std.sys.Stdio.eprintln("${s.raid[0].phase} after ${s.raid[0].tick} ticks, ${s.raid[0].kills} kills")
             std.sys.Stdio.write_out(log.view_of())?
+        } else if args[0] == "raid" {
+            let text = std.text.from_utf8(std.sys.Stdio.read_all_bytes(std.u64.MAX)?.into_vec())?
+            let .Some(c) = tc.meta.Campaign.load(text) else { return 2 }
+            let s = tc.meta.Session.of(c)
+            if !(s.order(tc.meta.Order { op: tc.meta.OP_DEPLOY, to: seed.to_i32() }) is .Done) { return 2 }
+            let log = std.bytes.Bytes.new()
+            tc.bot.play_raid(mut s, 30_000, mut log)
+            std.sys.Stdio.eprintln("${s.raid[0].phase} after ${s.raid[0].tick} ticks, ${s.raid[0].kills} kills")
+            std.sys.Stdio.write_out(log.view_of())?
+        } else if args[0] == "tour" {
+            let text = ""
+            let s = tc.meta.Session.of(tc.meta.Campaign.new(seed))
+            tc.bot.campaign(mut s, false, 100) { x =>
+                let w = x.raid[0]
+                text.push("${x.campaign.raids} ${w.map} ${w.phase} at ${w.tick / 60} s, ${w.kills} kills, main ${x.campaign.progress()}, ${x.campaign.money} scrip")
+                for j in w.jobs { if !j.done() { text.push("; ${j.what.text()}: ${j.have}") } }
+                text.push("\n")
+            }
+            text.push(if s.campaign.ended { "won\n" } else { "not won\n" })
+            std.sys.Stdio.write_out(std.bytes.of_str(text))?
         } else {
             let log = std.sys.Stdio.read_all_bytes(std.u64.MAX)?
-            std.sys.Stdio.write_out(hashes(seed, log.view_of()))?
+            std.sys.Stdio.write_out(hashes(seed, map, log.view_of()))?
         }
         0
     } catch {

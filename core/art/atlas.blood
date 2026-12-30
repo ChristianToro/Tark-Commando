@@ -13,8 +13,9 @@ pub const RAIDER: i32 = 544
 pub const CUSTODIAN: i32 = 704
 pub const MARKSMAN: i32 = 864
 pub const NEST: i32 = 1024
-pub const TILES: i32 = 1184
-pub const FX: i32 = 1216
+pub const BOSS: i32 = 1184
+pub const TILES: i32 = 1344
+pub const FX: i32 = 1376
 
 // Offsets from TILES.
 pub const GRAVEL: i32 = 0
@@ -31,6 +32,7 @@ pub const GATE: i32 = 18
 pub const FENCE: i32 = 19
 pub const SHADE: i32 = 20
 pub const EXIT_SHUT: i32 = 21
+pub const WATER: i32 = 22
 
 // Offsets from FX.
 pub const FIRE: i32 = 0
@@ -57,6 +59,7 @@ pub const BOX_TOOLS: i32 = 32
 pub const PILE: i32 = 33
 /// Hangs over a body that hasn't been searched.
 pub const TAG: i32 = 34
+pub const NOTE: i32 = 35
 
 @derive(Copy)
 priv struct Look { coat: u32, vest: u32, head: u32, gun: u32, long: i32 }
@@ -69,6 +72,8 @@ priv const PLATE: Look = Look { coat: 0x8b9296, vest: 0x596066, head: 0xb9c0c2, 
 priv const BLACKOUT: Look = Look { coat: 0x3c4a5c, vest: 0x232b36, head: 0x4f5f73, gun: 0x9aa0a4, long: 20 }
 priv const WARDEN: Look = Look { coat: 0x7a3a30, vest: 0x3a3536, head: 0xd0b050, gun: 0x9a9a96, long: 21 }
 priv const WATCHER: Look = Look { coat: 0x77804a, vest: 0x5a6238, head: 0x59613a, gun: 0xb0b4b0, long: 23 }
+/// The boss: a red coat nobody else wears.
+priv const COLONEL: Look = Look { coat: 0x9a2f28, vest: 0x1f2023, head: 0xe4dcc4, gun: 0xc0c4c4, long: 23 }
 priv const GUNNER: Look = Look { coat: 0x5c5a48, vest: 0x39382e, head: 0x7f7d60, gun: 0x4a4e50, long: 23 }
 
 priv fn oval(u: i32, v: i32, cu: i32, cv: i32, ru: i32, rv: i32) -> bool {
@@ -179,6 +184,10 @@ priv fn tile_pixel(t: i32, x: i32, y: i32) -> (u32, u32) {
         return (0x9aa09a, if (x + y) % 5 == 0 || (x - y + 16) % 5 == 0 { 170 } else { 0 })
     }
     if t == EXIT_SHUT { return (if (x + y) % 8 < 3 { 0x5b3a34 } else { speckle(0x33424a, t, x, y, 4) }, 255) }
+    if t == WATER {
+        let ripple = (y + grain(t, x / 5, y / 3, 3)) % 6 == 0 && grain(t + 1, x / 4, y, 3) > 0
+        return (if ripple { 0x3f6166 } else { speckle(0x24403f, t, x, y, 3) }, 255)
+    }
     // SHADE: what a tall tile throws on the ground below it.
     (0x000000, if t == SHADE { std.num.max(120 - y * 13, 0).to_u32() } else { 0 })
 }
@@ -249,6 +258,9 @@ priv fn Canvas.effects(mut c: Canvas) {
     c.outline(FX + PILE, 0x14130f)
     c.rect(FX + TAG, 10, 10, 4, 4, 0xe6d27a)
     c.outline(FX + TAG, 0x14130f)
+    c.rect(FX + NOTE, 8, 7, 8, 10, 0xe9e4d0)
+    for i: i32 in 0..3 { c.rect(FX + NOTE, 10, 9 + i * 2, 4 + i % 2, 1, 0x77705c) }
+    c.outline(FX + NOTE, 0x14130f)
     c.rect(FX + GLINT, 9, 11, 6, 2, 0xffe08a)
     c.rect(FX + GLINT, 11, 9, 2, 6, 0xffe08a)
     c.rect(FX + GLINT, 11, 11, 2, 2, 0xffffff)
@@ -277,14 +289,14 @@ pub fn atlas() -> Canvas {
         }
         c.figure(PLAYER_FLASH + col, d, CONTRACTOR, 0, .Lit)
         c.figure(STRAY_FLASH + col, d, DRIFTER, 0, .Lit)
-        let sheets: [(i32, Look); 6] = [(STRAY, DRIFTER), (PLATED, PLATE), (RAIDER, BLACKOUT), (CUSTODIAN, WARDEN), (MARKSMAN, WATCHER), (NEST, GUNNER)]
+        let sheets: [(i32, Look); 7] = [(STRAY, DRIFTER), (PLATED, PLATE), (RAIDER, BLACKOUT), (CUSTODIAN, WARDEN), (MARKSMAN, WATCHER), (NEST, GUNNER), (BOSS, COLONEL)]
         for s in sheets {
             for f: i32 in 0..4 { c.figure(s.0 + f * COLS + col, d, s.1, strides[f.to_u64()], .Standing) }
             c.figure(s.0 + 4 * COLS + col, d, s.1, 0, .Fallen)
         }
         c.figure(PLAYER_DEAD + col, d, CONTRACTOR, 0, .Fallen)
     }
-    for t: i32 in 0..EXIT_SHUT + 1 {
+    for t: i32 in 0..WATER + 1 {
         for y in 0..tc.sim.TILE_PX {
             for x in 0..tc.sim.TILE_PX {
                 let p = tile_pixel(t, x, y)

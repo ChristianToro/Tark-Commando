@@ -32,7 +32,7 @@ export class Hud {
     const phase = words[H.PHASE];
     const ready = words[H.PHASE_TICKS] > 40;
     const key = [phase, ready, ...words.subarray(H.HP, H.HURT), ...words.subarray(H.GUN, H.PROGRESS), ...words.subarray(H.JAMMED, H.SIGHTS), ...words.subarray(H.LIGHT, H.RELIEF), words[H.RELIEF] > 0,
-      ...words.subarray(H.MEDS, H.TIME), Math.ceil(words[H.TIME] / 60), ...words.subarray(H.NEAR, H.LEAVING), words[H.MARKING] > 0, words[H.ALARM] > 0, this.report !== null].join();
+      ...words.subarray(H.MEDS, H.TIME), Math.ceil(words[H.TIME] / 60), ...words.subarray(H.NEAR, H.LEAVING), words[H.MARKING] > 0, words[H.ALARM] > 0, words[H.RULE], Math.sign(words[H.BOSS]), words[H.NOTE] > 0, this.report !== null].join();
     if (key === this.shown) return;
     this.shown = key;
     this.hp.textContent = this.bodyText(words);
@@ -70,28 +70,34 @@ export class Hud {
   // Dying loses everything carried, so say what that was.
   reportLines(phase) {
     if (!this.report) return [];
-    const { ticks, worth, brought, goods, jobs } = this.report;
+    const { ticks, worth, brought, goods, jobs, map } = this.report;
     const out = phase === 2;
     const found = goods.map((g) => (g.count > 1 ? `${g.count} x ${g.name}` : g.name));
     const rows = [];
     for (let i = 0; i < found.length; i += 3) rows.push(found.slice(i, i + 3).join(', '));
     return [
-      `${time(ticks)} in the yard`, '',
+      `${map}, ${time(ticks)}`, '',
       out ? `Carried out: worth ${worth} (${worth >= brought ? '+' : ''}${worth - brought})` : `Lost: everything carried, worth ${worth}`,
       ...rows,
       ...jobs.filter((j) => j.have >= j.count).map((j) => `Quest: ${j.text}`),
     ];
   }
 
-  clockText(words) { return words[H.ALARM] > 0 ? `${time(words[H.TIME])}\nReinforcements!` : time(words[H.TIME]); }
+  clockText(words) {
+    const news = words[H.BOSS] === 0 ? 'The gate is open' : words[H.ALARM] > 0 ? 'Reinforcements!' : words[H.BOSS] > 0 ? this.names.boss : '';
+    return [time(words[H.TIME]), news].filter(Boolean).join('\n');
+  }
 
   promptText(words) {
-    const way = this.names.ways[words[H.EXIT]];
+    const way = words[H.EXIT] >= 0 && this.names.ways[words[H.MAP] * 3 + words[H.EXIT]];
     if (way && words[H.EXIT_OPEN]) return `${way}: hold on...`;
     if (words[H.MARKING] > 0) return 'Marking the spot: hold on...';
-    if (words[H.EXIT] === 1) return `${way}: flooded`;
-    if (words[H.EXIT] === 2) return `${way}: wants goods worth ${words[H.FARE]}, you have ${words[H.GOODS]}`;
+    // `Rule.id` in core/content/maps.blood.
+    if (words[H.RULE] === 1) return `${way}: flooded`;
+    if (words[H.RULE] === 3) return words[H.BOSS] === -1 ? `${way}: sealed` : `${way}: not while ${this.names.boss} is standing`;
+    if (words[H.RULE] === 2) return `${way}: wants goods worth ${words[H.FARE]}, you have ${words[H.GOODS]}`;
     if (words[H.NEAR] >= 0 && words[H.ACTION] === 0) return `${this.names.loot[words[H.NEAR]]}   E: search   F: take all`;
+    if (words[H.NOTE] > 0) return this.campaign ? 'You read a note. It will be in the bunker, under Story.' : 'You read a note.';
     return '';
   }
 

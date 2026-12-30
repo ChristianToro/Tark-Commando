@@ -2,11 +2,12 @@
 namespace tc.content
 
 @derive(Copy, Eq, Show)
-pub enum FoeKind { Stray, Raider, Custodian, Marksman, Nest }
+pub enum FoeKind { Stray, Raider, Custodian, Marksman, Nest, Boss }
 
+/// All but the boss, who there is only one of.
 pub const FOES: [FoeKind; 5] = [.Stray, .Raider, .Custodian, .Marksman, .Nest]
 
-pub fn FoeKind.id(k: FoeKind) -> i32 { match k { .Stray => 0, .Raider => 1, .Custodian => 2, .Marksman => 3, .Nest => 4 } }
+pub fn FoeKind.id(k: FoeKind) -> i32 { match k { .Stray => 0, .Raider => 1, .Custodian => 2, .Marksman => 3, .Nest => 4, .Boss => 5 } }
 
 /// Speeds are 1/256 px per tick, distances are pixels and times are ticks. Ranges are low..high.
 @derive(Copy)
@@ -46,5 +47,9 @@ pub fn FoeKind.info(k: FoeKind) -> FoeInfo {
         .Marksman => FoeInfo { body: [20, 50, 40, 30, 35], walk: 200, run: 360, sight: 270, near: 400, round: .FiveBall, aim: (75, 95), locks: 16, burst: (1, 2), gap: 10, rest: (70, 120), spread: 8, speed: 3000, zones: [6, 48, 20, 13, 13] },
         // A machine gun behind sandbags: go round it, or use a grenade.
         .Nest => FoeInfo { body: [26, 60, 45, 35, 40], walk: 0, run: 0, sight: 240, near: 400, round: .NineBall, aim: (40, 55), locks: 10, burst: (10, 16), gap: 6, rest: (60, 100), spread: 150 },
+        // Colonel Rask. Plated, hits hard, throws grenades, and calls for help as he weakens.
+        .Boss => FoeInfo { body: [120, 420, 200, 160, 160], walk: 170, run: 300, sight: 260, near: 120, round: .FiveBall, aim: (34, 48), burst: (6, 11), gap: 6, rest: (45, 80), spread: 95 },
     }
 }
+
+pub const BOSS_NAME: str = "Colonel Rask"

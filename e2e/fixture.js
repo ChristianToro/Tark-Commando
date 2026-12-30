@@ -25,28 +25,29 @@ export async function open(page) {
 }
 
 // A whole raid played by the scripted bot, as an input log.
-export function botRaid(seed) {
-  const { stdout, stderr, status } = spawnSync(replayTool, ['bot', String(seed)], { maxBuffer: 1 << 26 });
-  if (status !== 0) throw new Error(`replay tool failed: ${stderr}`);
-  return { log: stdout, summary: stderr.toString().trim() };
-}
+export const botRaid = (seed, map = 0) => recorded(['bot', seed, map]);
 
 // The first raid of a new campaign, with the first quest taken on.
-export function campaignRaid(seed) {
-  const { stdout, stderr, status } = spawnSync(replayTool, ['campaign', String(seed)], { maxBuffer: 1 << 26 });
+export const campaignRaid = (seed) => recorded(['campaign', seed]);
+
+// The next raid of a saved campaign, on any map that is open to it.
+export const savedRaid = (save, map) => recorded(['raid', map], save);
+
+function recorded(args, input) {
+  const { stdout, stderr, status } = spawnSync(replayTool, args.map(String), { input, maxBuffer: 1 << 26 });
   if (status !== 0) throw new Error(`replay tool failed: ${stderr}`);
   return { log: stdout, summary: stderr.toString().trim() };
 }
 
-export function nativeHashes(seed, log) {
-  return execFileSync(replayTool, ['hash', String(seed)], { input: log }).toString().trim().split('\n');
+export function nativeHashes(seed, log, map = 0) {
+  return execFileSync(replayTool, ['hash', String(seed), String(map)], { input: log }).toString().trim().split('\n');
 }
 
 // Runs a log through a Game. Also sent to the page as source, so it can't use outside names.
-export function replay(game, seed, log) {
+export function replay(game, seed, log, map = 0) {
   const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
   const steps = log.byteLength / 16;
-  game.open(seed);
+  game.open(seed, 0, map);
   const lines = [`0 ${game.hash()}`];
   for (let t = 1; t <= steps; t++) {
     const at = (t - 1) * 16;

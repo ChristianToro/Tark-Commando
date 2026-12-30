@@ -2,20 +2,24 @@
 /// core/sim/job.blood during a raid and core/meta/campaign.blood between raids.
 namespace tc.content
 
-/// Spots on Freight Yard, in tiles.
+/// Spots on the maps, in tiles.
 @derive(Copy, Eq, Show)
-pub enum Place { Office, Warehouse, EastPost }
+pub enum Place { Office, Warehouse, EastPost, Lab, Valve, Customs, Lookout }
 
-pub const PLACES: [Place; 3] = [.Office, .Warehouse, .EastPost]
+pub const PLACES: [Place; 7] = [.Office, .Warehouse, .EastPost, .Lab, .Valve, .Customs, .Lookout]
 
-pub fn Place.at(p: Place) -> (i32, i32) { match p { .Office => (12, 64), .Warehouse => (22, 31), .EastPost => (39, 22) } }
+pub fn Place.map(p: Place) -> Map { match p { .Office | .Warehouse | .EastPost => .Yard, .Lab | .Valve => .Station, .Customs | .Lookout => .Cordon } }
+
+pub fn Place.at(p: Place) -> (i32, i32) {
+    match p { .Office => (12, 64), .Warehouse => (22, 31), .EastPost => (39, 22), .Lab => (15, 51), .Valve => (22, 18), .Customs => (29, 45), .Lookout => (3, 37) }
+}
 
 pub fn Place.name(p: Place) -> str {
-    match p { .Office => "the yard office", .Warehouse => "the middle of the warehouse", .EastPost => "the watch post on the east lane" }
+    match p { .Office => "the yard office", .Warehouse => "the middle of the warehouse", .EastPost => "the watch post on the east lane", .Lab => "the water lab", .Valve => "the main valve", .Customs => "the customs hall", .Lookout => "the lookout by the second line" }
 }
 
 /// Where a quest item waits while somebody wants it.
-pub fn relic_place(r: tc.meta.Relic) -> Place { match r { .Samples => .Office } }
+pub fn relic_place(r: tc.meta.Relic) -> Place { match r { .Samples => .Office, .Log => .Lab, .Seal => .Customs } }
 
 /// What a goal counts.
 @derive(Copy, Eq, Show)
@@ -39,7 +43,7 @@ pub struct Goal {
 }
 
 pub fn FoeKind.plural(k: FoeKind) -> str {
-    match k { .Stray => "strays", .Raider => "raiders", .Custodian => "custodians", .Marksman => "marksmen", .Nest => "machine-gun nests" }
+    match k { .Stray => "strays", .Raider => "raiders", .Custodian => "custodians", .Marksman => "marksmen", .Nest => "machine-gun nests", .Boss => "colonels" }
 }
 
 pub fn Goal.text(g: Goal) -> str {
@@ -53,41 +57,94 @@ pub fn Goal.text(g: Goal) -> str {
     }
 }
 
+/// Where a goal has to be done. None is anywhere.
+pub fn Goal.map(g: Goal) -> Option<Map> {
+    match g.aim {
+        .Mark(p) | .Reach(p) => .Some(p.map()),
+        .Fetch(t) => if t is .Relic(r) { .Some(relic_place(r).map()) } else { .None },
+        _ => .None,
+    }
+}
+
 pub struct Quest {
     /// Never changes once a save has used it.
     pub id: i32
     pub trader: Trader
     /// Quests to finish first.
     pub after: Vec<i32> = []
+    /// One of those that open the way to the finale. The rest are optional.
+    pub main: bool = true
     pub title: str
     pub brief: str
+    /// What the trader says when it is handed in.
+    pub thanks: str
     pub goals: Vec<Goal>
     pub money: i32
     pub items: Vec<(tc.meta.Thing, i32)> = []
 }
 
-/// The opening of the campaign. The rest arrives with the other maps in M6.
+/// The whole campaign: seven main quests, then three on the side.
 pub fn quests() -> Vec<Quest> {
     [
         Quest {
             id: 1, trader: .Broker, title: "Proof of Life",
             brief: "Everyone behind the cordon says they can handle the yard. Go in, thin them out, and walk back here on your own feet. Then we talk.",
+            thanks: "You're back, and you're still talking. That's two more than the last one managed.",
             goals: [Goal { aim: .Kill, count: 5 }, Goal { aim: .Survive }], money: 600, items: [(.Grenade, 2)],
         },
         Quest {
             id: 2, trader: .Medic, after: [1], title: "Cold Chain",
             brief: "Halden left a sample case in the yard office when they ran. I want to know what my patients were breathing. Don't open it.",
+            thanks: "These are water samples. Not blood, not air. Somebody was testing the water, and they kept it cold like evidence.",
             goals: [Goal { aim: .Fetch(.Relic(.Samples)) }], money: 500, items: [(.Cure(.Medkit), 1), (.Cure(.Bandage), 3)],
         },
         Quest {
             id: 3, trader: .Quartermaster, after: [1], title: "Inventory Control",
             brief: "Raiders sleep in my warehouse. Put a marker in the middle of it so my people can find it in the dark, and remove a few tenants.",
+            thanks: "Marker's up. We had four crates out before anyone woke. You'll find my prices more reasonable now. Slightly.",
             goals: [Goal { aim: .Mark(.Warehouse) }, Goal { aim: .KillKind(.Raider), count: 4 }], money: 800, items: [(.Part(.RedDot), 1)],
         },
         Quest {
             id: 4, trader: .Broker, after: [2, 3], title: "Line of Sight",
             brief: "There is a watch post on the east lane that looks straight at the pump station. See who is using it. A look is worthless if you don't come back with it.",
+            thanks: "Halden's own people, watching the pump station day and night. A dead port doesn't guard its plumbing. I know a man with a key to the canal road.",
             goals: [Goal { aim: .Reach(.EastPost) }], money: 1200, items: [(.Good(.Papers), 1)],
+        },
+        Quest {
+            id: 5, trader: .Medic, after: [4], title: "Still Running",
+            brief: "The port is dead and the pumps have never stopped. Somebody at the station writes down what goes into the water. Bring me the dosing log from the lab. I already know I won't like it.",
+            thanks: "Every tap in the Strip, for five months. It wasn't an accident that got out. It was a dose. And it's still going in.",
+            goals: [Goal { aim: .Fetch(.Relic(.Log)) }], money: 1000, items: [(.Cure(.Medkit), 2), (.Cure(.Tourniquet), 2)],
+        },
+        Quest {
+            id: 6, trader: .Quartermaster, after: [5], title: "Dry Season",
+            brief: "Maren told me what's in the water. I've been selling it by the bottle. Put a marker on the main valve in the pump hall and my people will blow it. The custodians will object, so see to some of them too.",
+            thanks: "Hear that? Nothing. Five months of that hum, and now nothing. Vant wants you. He says it's time to talk about the gate.",
+            goals: [Goal { aim: .Mark(.Valve) }, Goal { aim: .KillKind(.Custodian), count: 2 }], money: 1500, items: [(.Vest(4), 1)],
+        },
+        Quest {
+            id: 7, trader: .Broker, after: [6], title: "Who Goes Home",
+            brief: "One road out, and one man on it: Colonel Rask. There's a transit seal in the customs hall that makes a pass worth the paper. Get it. And go and stand at the lookout by the second line, so we know what's waiting. Then come back through the fence. Not the gate. Not yet.",
+            thanks: "That's the seal, and that's the road. There's no more to arrange. When you're ready, go to the gate and keep going. Rask will be there. The rest of us will be right behind you. Well behind you.",
+            goals: [Goal { aim: .Fetch(.Relic(.Seal)) }, Goal { aim: .Reach(.Lookout) }], money: 2500, items: [(.Grenade, 3), (.Cure(.Medkit), 2)],
+        },
+        Quest {
+            id: 8, trader: .Medic, after: [2], main: false, title: "House Calls",
+            brief: "There are people in the tunnels who won't come to me, so I go to them. I need two medkits and something for the pain. Buy them, find them, I won't ask.",
+            thanks: "Nine people. One of them asked who to thank. I said a contractor, and he laughed for a while.",
+            goals: [Goal { aim: .Fetch(.Cure(.Medkit)), count: 2 }, Goal { aim: .Fetch(.Cure(.Painkillers)), count: 2 }], money: 900, items: [(.Cure(.Splint), 2), (.Cure(.Bandage), 6)],
+        },
+        Quest {
+            id: 9, trader: .Quartermaster, after: [3], main: false, title: "Long Shadows",
+            brief: "I've lost three runners to marksmen. You see a red line, they see a man with my goods on his back. Three of theirs for three of mine.",
+            thanks: "That's even. I don't like even, but I can sleep on it. Take this. One of them left it to you, in a way.",
+            goals: [Goal { aim: .KillKind(.Marksman), count: 3 }], money: 1100, items: [(.Part(.Scope), 1), (.Ammo(.SevenAp), 20)],
+        },
+        Quest {
+            id: 10, trader: .Broker, after: [4], main: false, title: "Paper Trail",
+            brief: "Halden will say they were never here. Port ledgers say otherwise: who landed what, and who signed. Two sets will do. Somebody outside will pay to read them, and somebody else will pay more not to have them read.",
+            thanks: "Names, dates, tonnage. Lovely. I've already had two offers, and one of them was a threat.",
+            goals: [Goal { aim: .Fetch(.Good(.Papers)), count: 2 }], money: 1400, items: [(.Part(.Suppressor), 1)],
         },
     ]
 }

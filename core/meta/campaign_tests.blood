@@ -30,7 +30,7 @@ priv fn relics(w: tc.sim.World) -> u64 {
 /// Takes on a quest and starts a raid with nobody in it.
 priv fn begin(mut c: Campaign, ids: [i32]) -> tc.sim.World {
     for id in ids { assert c.order(Order { op: OP_ACCEPT, to: id }) is .Done }
-    let w = c.deploy() ?? tc.sim.World.new(1)
+    let w = c.deploy(.Yard) ?? tc.sim.World.new(1)
     assert w.once && c.in_raid
     w.foes.clear()
     w
@@ -113,7 +113,7 @@ test "after every reward and every purchase the save still opens" {
         assert c.order(Order { op: OP_ACCEPT, to: q.id }) is .Done
         for i in 0..q.goals.len() {
             c.quests[c.quests.len() - 1].have[i] = q.goals[i].count
-            if q.goals[i].aim is .Fetch(t) { assert c.put(Item.of(t, q.goals[i].count)) }
+            if q.goals[i].aim is .Fetch(t) { for _ in 0..q.goals[i].count { assert c.put(Item.of(t, 1)) } }
         }
         assert c.order(Order { op: OP_HAND_IN, to: q.id }) is .Done
         for b in c.load.bags { check_bag(b) }
@@ -148,7 +148,7 @@ test "death takes what was carried and keeps kills and marks; getting out keeps 
     assert c.guns.is_empty() && c.armour.class == 0 && c.load.worth() == 0 && c.load.bags[STASH].items.len() == stash
     assert c.quests[2].have[0] == 1 && c.quests[2].have[1] == 2
     // With nothing left, a pistol is lent, and it can be kept by getting out.
-    let again = c.deploy() ?? tc.sim.World.new(1)
+    let again = c.deploy(.Yard) ?? tc.sim.World.new(1)
     assert again.rig.guns.len() == 1 && again.rig.guns[0].kind is .Pistol && again.jobs.len() == 1 && c.guns.is_empty()
     again.end(.Out)
     c.settle(again)
@@ -227,7 +227,7 @@ test "a damaged save is refused, and never trusted" (seed: u64) {
         if Campaign.load(std.text.from_utf8(hacked)?) is .Some(d) {
             for b in d.load.bags { check_bag(b) }
             let _ = d.order(Order { op: OP_REFILL })
-            let _ = d.deploy()
+            let _ = d.deploy(.Yard)
         }
     }
 }
@@ -266,4 +266,80 @@ test "guns: two long ones and a pistol, and a part won't go where it doesn't fit
     assert c.order(Order { to: 0, ..o }) is .Done && c.guns[0].mods.stock == .Some(.HeavyStock)
     for _ in 0..3 { assert c.order(Order { op: OP_STRIP, x: 0 }) is .Done }
     assert c.guns.is_empty() && c.order(Order { op: OP_STRIP, x: WORN }) is .Done && c.armour.class == 0
+}
+
+/// Counts these quests as done.
+priv fn finish(mut c: Campaign, last: i32) {
+    for q in tc.content.quests() { if q.main && q.id <= last && c.taken(q.id).is_none() { c.quests.push(Progress { id: q.id, done: true, have: Vec.filled<i32>(q.goals.len(), 0) }) } }
+}
+
+test "maps open as the quests are done, and nowhere else can be gone to" {
+    let c = Campaign.new(4)
+    assert c.open(.Yard) && !c.open(.Station) && !c.open(.Cordon) && c.deploy(.Station).is_none() && !c.in_raid
+    let s = Session.of(c.clone())
+    assert s.order(Order { op: OP_DEPLOY, to: 1 }) is .Closed && s.order(Order { op: OP_DEPLOY, to: 7 }) is .Nothing && s.raid.is_empty()
+    finish(mut c, 4)
+    assert c.open(.Station) && !c.open(.Cordon)
+    finish(mut c, 6)
+    assert c.open(.Cordon) && !c.finale()
+    // Not yet the finale: nobody at the gate, and no going through it.
+    let w = c.deploy(.Cordon) ?? tc.sim.World.new(1)
+    assert w.map is .Cordon && !w.finale && w.boss().is_none() && !w.usable(.Gate) && w.usable(.Drain)
+}
+
+test "walking out through the cordon gate ends the campaign, and any other way doesn't" {
+    let c = Campaign.new(4)
+    finish(mut c, 7)
+    for way in [tc.sim.Way.Drain, .Gate] {
+        let w = c.deploy(.Cordon) ?? tc.sim.World.new(1)
+        assert w.finale && w.boss().is_some() && !w.usable(.Gate)
+        w.foes.clear()
+        assert w.usable(.Gate)
+        for i in 0..w.grid.tiles.len() {
+            if w.grid.tiles[i] == way.tile() {
+                w.player.x = tc.sim.tile_center(i.to_i32() % w.grid.w)
+                w.player.y = tc.sim.tile_center(i.to_i32() / w.grid.w)
+            }
+        }
+        for _ in 0..tc.sim.LEAVE_TICKS { w.step(tc.sim.Input {}) }
+        assert w.phase is .Out && w.left_by == .Some(way)
+        c.settle(w)
+        assert c.ended == (way is .Gate) && c.news == (if way is .Gate { News.Free } else { News.Out })
+    }
+    let .Some(again) = Campaign.load(c.save()) else { fail NotFound {} }
+    assert again.ended && again.open(.Cordon)
+    // Nobody gets there without the quests.
+    let early = Campaign.new(4)
+    assert Campaign.load(early.save().replace("\"ended\":false", "\"ended\":true")).is_none()
+}
+
+test "a note is read by walking up to it, is kept even by the dead, and isn't laid out again" {
+    let c = Campaign.new(4)
+    let w = begin(mut c, [])
+    let there = w.leaves.len()
+    assert there == tc.content.notes().filter({ n => n.map is .Yard }).len()
+    w.player.x = w.leaves[0].x
+    w.player.y = w.leaves[0].y
+    let id = w.leaves[0].id
+    w.step(tc.sim.Input {})
+    assert w.found.len() == 1 && w.leaves.len() == there - 1 && w.reading > 0
+    w.end(.Dead)
+    c.settle(w)
+    assert c.notes.len() == 1 && c.notes[0] == id
+    let next = begin(mut c, [])
+    assert next.leaves.len() == there - 1
+    next.end(.Out)
+    c.settle(next)
+    let text = c.save()
+    let .Some(again) = Campaign.load(text) else { fail NotFound {} }
+    assert again.notes.len() == 1
+    for bad in ["\"notes\":[99]", "\"notes\":[$id,$id]"] { assert text.contains("\"notes\":[$id]") && Campaign.load(text.replace("\"notes\":[$id]", bad)).is_none() }
+}
+
+test "a save from before there were notes still opens" {
+    let text = Campaign.new(4).save()
+    let old = text.replace("\"notes\":[],\"ended\":false,", "")
+    assert old.len() < text.len()
+    let .Some(c) = Campaign.load(old) else { fail NotFound {} }
+    assert c.notes.is_empty() && !c.ended && c.save() == text
 }

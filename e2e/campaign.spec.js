@@ -1,11 +1,13 @@
 // The campaign in the browser: trading, a whole quest, and what a save survives.
 import { readFile } from 'node:fs/promises';
 import { Game } from '../web/game.js';
-import { campaignRaid, expect, open, test, wasm } from './fixture.js';
+import { campaignRaid, savedRaid, expect, open, test, wasm } from './fixture.js';
 
 const KEY = 'tark-commando.campaign';
 // The bot gets out of this campaign's first raid with its first quest done.
 const SEED = 4;
+// The bot wins this one's finale with nothing but the starting kit.
+const FINALE_SEED = 1;
 
 async function freshSave(seed) {
   const game = await Game.load(wasm);
@@ -14,8 +16,8 @@ async function freshSave(seed) {
 }
 
 // Opens the campaign with a known save, unless the page has written its own since.
-async function enter(page, seed = SEED) {
-  await page.addInitScript(([key, text]) => { if (!localStorage.getItem(key)) localStorage.setItem(key, text); }, [KEY, await freshSave(seed)]);
+async function enter(page, seed = SEED, save = undefined) {
+  await page.addInitScript(([key, text]) => { if (!localStorage.getItem(key)) localStorage.setItem(key, text); }, [KEY, save ?? await freshSave(seed)]);
   await page.goto('/');
   await expect(page.locator('#bunker')).toBeVisible();
 }
@@ -23,6 +25,22 @@ async function enter(page, seed = SEED) {
 const saved = (page) => page.evaluate((key) => JSON.parse(localStorage.getItem(key)), KEY);
 const press = (page, name) => page.locator('#bunker').getByRole('button', { name }).click();
 const stash = (page, name) => page.locator('.stash .item', { hasText: name }).first();
+
+// Steps the raid that is on through a recorded log, then waits for the report.
+const playOut = (page, log) => page.evaluate((b64) => {
+  const v = new DataView(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
+  for (let at = 0; at < v.byteLength; at += 16) window.tc.step(v.getUint32(at, true), v.getInt32(at + 4, true), v.getInt32(at + 8, true), v.getUint32(at + 12, true));
+  window.tc.paint(window.tc.game);
+  for (let t = 0; t < 60; t++) window.tc.step(0, 0, 0, 0);
+  return window.tc.paint(window.tc.game);
+}, log.toString('base64'));
+
+// A new campaign with the first few main quests already done.
+async function advanced(seed, done) {
+  const save = JSON.parse(await freshSave(seed));
+  save.quests = [2, 1, 2, 1, 1, 2, 2].slice(0, done).map((goals, i) => ({ id: i + 1, done: true, have: Array(goals).fill(0) }));
+  return JSON.stringify(save);
+}
 
 test('a quest: accept, raid, extract, hand in, reward, reload', async ({ page }) => {
   const raid = campaignRaid(SEED);
@@ -37,13 +55,7 @@ test('a quest: accept, raid, extract, hand in, reward, reload', async ({ page })
   await expect(page.locator('#bunker')).toBeHidden();
   expect((await saved(page)).in_raid).toBe(true);
 
-  const phase = await page.evaluate((b64) => {
-    const v = new DataView(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer);
-    for (let at = 0; at < v.byteLength; at += 16) window.tc.step(v.getUint32(at, true), v.getInt32(at + 4, true), v.getInt32(at + 8, true), v.getUint32(at + 12, true));
-    window.tc.paint(window.tc.game);
-    for (let t = 0; t < 60; t++) window.tc.step(0, 0, 0, 0);
-    return window.tc.paint(window.tc.game);
-  }, raid.log.toString('base64'));
+  const phase = await playOut(page, raid.log);
   expect(phase).toBe(2);
   await expect(page.locator('#message')).toContainText('back to the bunker');
   await expect(page.locator('#message')).toContainText('Quest: Kill 5 enemies');
@@ -225,4 +237,42 @@ test('with the bags open, the cursor does not move the view', async ({ page }) =
   await page.mouse.move(60, 60);
   await page.waitForTimeout(400);
   expect(await view()).toEqual(before);
+});
+
+test('maps open with the quests, and a note read in a raid is kept', async ({ page }) => {
+  await enter(page, SEED, await advanced(SEED, 4));
+  await page.evaluate(() => { window.tc.hold = true; });
+  await expect(page.locator('#bunker .go')).toHaveText(['Go to Freight Yard', 'Go to Pump Station']);
+  await press(page, 'Quests');
+  await expect(page.locator('[data-quest="5"]')).toContainText('Maren, Pump Station');
+  await expect(page.locator('[data-quest="10"]')).toContainText('optional');
+  await expect(page.locator('[data-quest="4"]')).toContainText('I know a man with a key');
+  await page.screenshot({ path: 'test-results/bunker-quests-later.png' });
+  const raid = savedRaid(JSON.stringify(await saved(page)), 1);
+  await press(page, 'Go to Pump Station');
+  await playOut(page, raid.log);
+  await expect(page.locator('#message')).toContainText('Pump Station,');
+  await page.evaluate(() => window.tc.step(256, 0, 0, 0));
+  const { notes } = await saved(page);
+  expect(notes.length).toBeGreaterThan(0);
+  await press(page, 'Story');
+  await expect(page.locator('#bunker')).toContainText(`Notes: ${notes.length} of 8`);
+  await page.screenshot({ path: 'test-results/bunker-story.png' });
+});
+
+test('the finale: beat the boss, walk out through the gate, and read the ending', async ({ page }) => {
+  await enter(page, FINALE_SEED, await advanced(FINALE_SEED, 7));
+  await page.evaluate(() => { window.tc.hold = true; });
+  const raid = savedRaid(JSON.stringify(await saved(page)), 2);
+  expect(raid.summary).toContain('Phase.Out');
+  await press(page, 'Go to Cordon Gate: the way out');
+  expect(await playOut(page, raid.log)).toBe(2);
+  await expect(page.locator('#message')).toContainText('Colonel Rask');
+  await page.evaluate(() => window.tc.step(256, 0, 0, 0));
+  await expect(page.locator('.ending')).toContainText('The gate was never locked');
+  await page.screenshot({ path: 'test-results/ending.png' });
+  expect((await saved(page)).ended).toBe(true);
+  await page.reload();
+  await press(page, 'Story');
+  await expect(page.locator('.ending')).toContainText('You keep walking.');
 });

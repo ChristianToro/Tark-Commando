@@ -3,7 +3,7 @@ namespace tc.wasm
 
 priv fn number(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }
 
-/// Opens a session from text: `practice SEED` for a practice raid, `crowd SEED COUNT` for the stress
+/// Opens a session from text: `practice SEED` for a practice raid, with a `Map.id` after it for another map, `crowd SEED COUNT` for the stress
 /// test with that many enemies at once, `new SEED` for a new campaign, or a save. Returns 0 for anything
 /// else.
 @export("tc_open")
@@ -13,6 +13,7 @@ pub fn tc_open(save: [u8]) -> u64 {
     if words.len() >= 2 && words.len() <= 3 && number(words[1]) is .Some(seed) {
         let count: Option<u64> = if words.len() == 3 { number(words[2]) } else { .None }
         if words[0] == "practice" && words.len() == 2 { return std.hot.box_new<tc.meta.Session>(tc.meta.Session.practice(tc.sim.World.new(seed))) }
+        if words[0] == "practice" && count is .Some(n) && n < 3 && tc.content.map_of(n.to_i32()) is .Some(m) { return std.hot.box_new<tc.meta.Session>(tc.meta.Session.practice(tc.sim.World.practice(seed, m))) }
         if words[0] == "crowd" && count is .Some(n) { return std.hot.box_new<tc.meta.Session>(tc.meta.Session.practice(tc.sim.World.crowd(seed, std.num.min(n, 500)))) }
         if words[0] == "new" && words.len() == 2 { return std.hot.box_new<tc.meta.Session>(tc.meta.Session.of(tc.meta.Campaign.new(seed))) }
         return 0
