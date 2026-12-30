@@ -1,4 +1,28 @@
+# Build output: scripts/build.sh and scripts/check.sh make it again
 build/
+*.wasm
+
+# Dependencies: bun install brings them back from e2e/bun.lock
 node_modules/
+
+# Test output
 test-results/
 playwright-report/
+blob-report/
+
+# Logs and temporary files
+*.log
+*.tmp
+
+# Secrets and personal settings
+.env
+.env.*
+!.env.example
+.claude/settings.local.json
+
+# Editors and operating systems
+.vscode/
+.idea/
+*.swp
+.DS_Store
+Thumbs.db
