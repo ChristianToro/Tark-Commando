@@ -1,0 +1,2 @@
+ok: built tc_replay.main -> build/replay
+ok: built tc.wasm -> build/site/game.wasm
