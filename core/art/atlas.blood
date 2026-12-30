@@ -30,6 +30,7 @@ pub const SANDBAG: i32 = 17
 pub const GATE: i32 = 18
 pub const FENCE: i32 = 19
 pub const SHADE: i32 = 20
+pub const EXIT_SHUT: i32 = 21
 
 // Offsets from FX.
 pub const FIRE: i32 = 0
@@ -51,6 +52,11 @@ pub const GLINT: i32 = 27
 pub const BOX_AMMO: i32 = 28
 pub const BOX_VEST: i32 = 29
 pub const BOX_MEDICINE: i32 = 30
+pub const BOX_CASE: i32 = 31
+pub const BOX_TOOLS: i32 = 32
+pub const PILE: i32 = 33
+/// Hangs over a body that hasn't been searched.
+pub const TAG: i32 = 34
 
 @derive(Copy)
 priv struct Look { coat: u32, vest: u32, head: u32, gun: u32, long: i32 }
@@ -172,6 +178,7 @@ priv fn tile_pixel(t: i32, x: i32, y: i32) -> (u32, u32) {
         if x == 7 || x == 8 { return (0x878b86, 255) }
         return (0x9aa09a, if (x + y) % 5 == 0 || (x - y + 16) % 5 == 0 { 170 } else { 0 })
     }
+    if t == EXIT_SHUT { return (if (x + y) % 8 < 3 { 0x5b3a34 } else { speckle(0x33424a, t, x, y, 4) }, 255) }
     // SHADE: what a tall tile throws on the ground below it.
     (0x000000, if t == SHADE { std.num.max(120 - y * 13, 0).to_u32() } else { 0 })
 }
@@ -228,6 +235,20 @@ priv fn Canvas.effects(mut c: Canvas) {
     c.rect(FX + BOX_MEDICINE, 11, 9, 2, 6, 0xf0ead8)
     c.rect(FX + BOX_MEDICINE, 9, 11, 6, 2, 0xf0ead8)
     c.outline(FX + BOX_MEDICINE, 0x14130f)
+    c.rect(FX + BOX_CASE, 4, 7, 16, 11, 0x3e4d3a)
+    c.rect(FX + BOX_CASE, 4, 11, 16, 2, 0x2a3428)
+    c.rect(FX + BOX_CASE, 10, 10, 4, 4, 0xc8b45c)
+    c.outline(FX + BOX_CASE, 0x14130f)
+    c.rect(FX + BOX_TOOLS, 5, 9, 14, 8, 0xa23a2a)
+    c.rect(FX + BOX_TOOLS, 9, 6, 6, 2, 0x8a8a84)
+    c.rect(FX + BOX_TOOLS, 5, 12, 14, 1, 0x5c2018)
+    c.rect(FX + BOX_TOOLS, 11, 11, 2, 3, 0xd8d4c4)
+    c.outline(FX + BOX_TOOLS, 0x14130f)
+    c.rect(FX + PILE, 7, 10, 10, 7, 0x6d6244)
+    c.rect(FX + PILE, 9, 8, 6, 3, 0x877a56)
+    c.outline(FX + PILE, 0x14130f)
+    c.rect(FX + TAG, 10, 10, 4, 4, 0xe6d27a)
+    c.outline(FX + TAG, 0x14130f)
     c.rect(FX + GLINT, 9, 11, 6, 2, 0xffe08a)
     c.rect(FX + GLINT, 11, 9, 2, 6, 0xffe08a)
     c.rect(FX + GLINT, 11, 11, 2, 2, 0xffffff)
@@ -263,7 +284,7 @@ pub fn atlas() -> Canvas {
         }
         c.figure(PLAYER_DEAD + col, d, CONTRACTOR, 0, .Fallen)
     }
-    for t: i32 in 0..SHADE + 1 {
+    for t: i32 in 0..EXIT_SHUT + 1 {
         for y in 0..tc.sim.TILE_PX {
             for x in 0..tc.sim.TILE_PX {
                 let p = tile_pixel(t, x, y)

@@ -48,3 +48,22 @@ test "the bot can finish a raid with any gun" {
         assert !(w.phase is .Playing) && w.kills > 0
     }
 }
+
+test "a whole raid can be won with loot, and lost" {
+    let won: u64 = 0
+    let richer: u64 = 0
+    let lost: u64 = 0
+    for seed: u64 in 0..10 {
+        let log = std.bytes.Bytes.new()
+        let w = play(seed, true, 28_800, mut log)
+        assert !(w.phase is .Playing) && !w.screen && w.open.is_none()
+        if w.phase is .Out {
+            won += 1
+            assert w.leaving == tc.sim.LEAVE_TICKS
+            if w.rig.load.goods() > 0 && w.rig.load.worth() > w.brought { richer += 1 }
+        } else {
+            lost += 1
+        }
+    }
+    assert won >= 4 && richer >= 3 && lost >= 1
+}

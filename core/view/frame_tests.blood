@@ -62,9 +62,11 @@ test "fog hides loot but never an enemy" {
                 assert solid >= FOE_FOGGED
                 if solid < 255 { fogged += 1 }
             }
-            for k in w.pickups {
+            for k in w.loots {
+                // A searched body has no mark, and enemies fall on top of each other.
+                if k.kind is .Body | .Pile { continue }
                 if !visible(cam, k.x, k.y) { continue }
-                let there = drawn(out, tc.art.FX, tc.art.FX + 32, k.x, k.y) > 0
+                let there = drawn(out, tc.art.FX, tc.art.FX + 40, k.x, k.y) > 0
                 let clear = w.grid.sees(w.player.x, w.player.y, k.x, k.y)
                 assert there == clear
                 if there { shown += 1 } else { hidden += 1 }

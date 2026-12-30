@@ -1,8 +1,8 @@
 // Wraps the tc_* exports. Runs unchanged in the browser and in Node, so tests use the real one.
 
-export const INPUT_BYTES = 12;
-const FRAME_VERSION = 4;
-const SOUNDS = 23;
+export const INPUT_BYTES = 16;
+const FRAME_VERSION = 5;
+const SOUNDS = 25;
 
 export class Game {
   static async load(bytes, seed = 1n) {
@@ -40,11 +40,13 @@ export class Game {
     if (!this.handle) throw new Error('tc_open failed');
   }
 
-  step(buttons, aimX, aimY) {
+  // `cmd` is one action on the bag screen (bags.js), or 0.
+  step(buttons, aimX, aimY, cmd = 0) {
     const v = this.view(this.inputPtr, INPUT_BYTES);
     v.setUint32(0, buttons, true);
     v.setInt32(4, aimX, true);
     v.setInt32(8, aimY, true);
+    v.setUint32(12, cmd, true);
     if (this.x.tc_step(this.handle, this.inputPtr, INPUT_BYTES) !== 1) throw new Error('tc_step refused');
   }
 
@@ -79,8 +81,13 @@ export class Game {
   }
 
   // The names behind the gun, round and kit numbers in a frame.
-  names() {
-    const size = this.fill((ptr, len) => this.x.tc_names(ptr, len));
+  names() { return this.json((ptr, len) => this.x.tc_names(ptr, len)); }
+
+  // The bag screen and raid report (core/view/panel.blood). Overwrites the last frame.
+  panel() { return this.json((ptr, len) => this.x.tc_view(this.handle, ptr, len)); }
+
+  json(write) {
+    const size = this.fill(write);
     return JSON.parse(new TextDecoder().decode(new Uint8Array(this.x.memory.buffer, this.outPtr, size)));
   }
 

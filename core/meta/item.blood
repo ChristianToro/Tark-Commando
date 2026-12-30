@@ -1,0 +1,113 @@
+/// Everything that can be carried, and how much room it takes. Guns stay in the hands until the
+/// bunker (M5).
+namespace tc.meta
+
+/// Things only worth carrying out.
+@derive(Copy, Eq, Show)
+pub enum Goods { Wire, Board, Watch, Fuel, Papers, Tools }
+
+pub const GOODS: [Goods; 6] = [.Wire, .Board, .Watch, .Fuel, .Papers, .Tools]
+
+@derive(Copy, Eq, Show)
+pub enum Thing {
+    Mag(tc.content.GunKind)
+    Ammo(tc.content.Round)
+    Cure(tc.sim.Med)
+    Grenade
+    /// Armour of this class.
+    Vest(i32)
+    Good(Goods)
+}
+
+pub struct Item {
+    pub thing: Thing
+    /// More than one only for things that stack.
+    pub count: i32 = 1
+    /// What a magazine holds, the last round on top, and how many fit.
+    pub rounds: Vec<tc.content.Round> = []
+    pub capacity: i32 = 0
+    /// The state of a vest.
+    pub armour: tc.sim.Armour = tc.sim.Armour {}
+}
+
+pub fn Item.of(thing: Thing, count: i32) -> Item { Item { thing, count } }
+
+pub fn Item.mag(gun: tc.content.GunKind, round: tc.content.Round, count: i32) -> Item {
+    let capacity = gun.info().stats.capacity
+    Item { thing: .Mag(gun), rounds: Vec.filled<tc.content.Round>(std.num.min(count, capacity).to_u64(), round), capacity }
+}
+
+pub fn Item.vest(a: tc.sim.Armour) -> Item { Item { thing: .Vest(a.class), armour: a } }
+
+pub fn Item.top(m: Item) -> Option<tc.content.Round> {
+    if m.rounds.is_empty() { .None } else { .Some(m.rounds[m.rounds.len() - 1]) }
+}
+
+/// Cells across and down.
+pub fn Thing.size(t: Thing) -> (i32, i32) {
+    match t {
+        .Mag(g) => if g is .Pistol | .Marksman { (1, 1) } else { (1, 2) },
+        .Ammo(_) | .Grenade => (1, 1),
+        .Cure(m) => if m is .Medkit { (2, 2) } else if m is .Splint { (1, 2) } else { (1, 1) },
+        .Vest(class) => if class >= 4 { (3, 3) } else { (2, 3) },
+        .Good(g) => match g { .Wire | .Watch => (1, 1), .Board | .Papers => (1, 2), .Fuel => (2, 2), .Tools => (3, 2) },
+    }
+}
+
+/// How many share one place.
+pub fn Thing.stack(t: Thing) -> i32 {
+    match t {
+        .Ammo(r) => match r.info().calibre { .Nine | .Five => 30, .Twelve => 12, .Seven => 20 },
+        .Cure(m) => if m is .Bandage { 3 } else { 1 },
+        _ => 1,
+    }
+}
+
+/// What one is worth. Traders use these from M5.
+pub fn Thing.value(t: Thing) -> i32 {
+    match t {
+        .Mag(_) => 20,
+        .Ammo(r) => match r { .NineScrap => 1, .NineBall | .Buck => 2, .Slug | .FiveBall => 3, .SevenBall => 5, .NineAp => 6, .FiveAp => 9, .SevenAp => 13 },
+        .Cure(m) => match m { .Bandage => 15, .Tourniquet => 25, .Splint => 30, .Medkit => 120, .Painkillers => 40 },
+        .Grenade => 60,
+        .Vest(class) => class * 90,
+        .Good(g) => match g { .Wire => 45, .Board => 130, .Watch => 220, .Fuel => 180, .Papers => 320, .Tools => 260 },
+    }
+}
+
+pub fn Thing.name(t: Thing) -> str {
+    match t {
+        .Mag(g) => "${g.name()} magazine",
+        .Ammo(r) => r.name(),
+        .Cure(m) => match m { .Bandage => "Bandage", .Tourniquet => "Tourniquet", .Splint => "Splint", .Medkit => "Medkit", .Painkillers => "Painkillers" },
+        .Grenade => "Grenade",
+        .Vest(class) => if class >= 4 { "Heavy armour" } else if class == 3 { "Steel plates" } else { "Soft vest" },
+        .Good(g) => match g { .Wire => "Copper wire", .Board => "Circuit board", .Watch => "Gold watch", .Fuel => "Fuel can", .Papers => "Port ledgers", .Tools => "Tool case" },
+    }
+}
+
+/// What everything in this place is worth, rounds in a magazine included. Worn armour is worth less.
+pub fn Item.worth(i: Item) -> i32 {
+    let n = i.thing.value() * i.count
+    if i.thing is .Vest(_) { n = n * i.armour.left / i.armour.full }
+    for r in i.rounds { n += Thing.Ammo(r).value() }
+    n
+}
+
+pub fn Thing.id(t: Thing) -> i32 {
+    match t {
+        .Mag(g) => g.id(),
+        .Ammo(r) => 10 + r.id(),
+        .Cure(m) => 20 + m.id().to_i32(),
+        .Grenade => 30,
+        .Vest(class) => 40 + class,
+        .Good(g) => match g { .Wire => 50, .Board => 51, .Watch => 52, .Fuel => 53, .Papers => 54, .Tools => 55 },
+    }
+}
+
+pub fn Item.hash(i: Item, seed: u64) -> u64 {
+    let h = seed
+    for v in [i.thing.id(), i.count, i.capacity, i.armour.left, i.rounds.len().to_i32()] { h = tc.math.mix_i32(h, v) }
+    for r in i.rounds { h = tc.math.mix_i32(h, r.id()) }
+    h
+}

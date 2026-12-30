@@ -7,7 +7,7 @@ test "Freight Yard is well formed" {
         if line.is_empty() { continue }
         if width == 0 { width = line.len() }
         assert line.len() == width
-        for i in 0..line.len() { assert ".,=E#rbxsfGPSARCMNgmavh".contains(line[i..i + 1]) }
+        for i in 0..line.len() { assert ".,=EDT#rbxsfGPSARCMNgmavhct".contains(line[i..i + 1]) }
     }
     let g = level.grid
     assert g.w * 16 >= tc.sim.VIEW_W && g.h * 16 >= tc.sim.VIEW_H
@@ -26,5 +26,16 @@ test "the exit can be reached without breaking anything, and so can every spawn"
     let bot = tc.bot.Bot.new(level.grid, false)
     assert bot.reaches(level.grid, level.player.x, level.player.y)
     for s in level.foes { assert bot.reaches(level.grid, s.x, s.y) }
-    for k in level.pickups { assert bot.reaches(level.grid, k.x, k.y) }
+    for k in level.caches { assert bot.reaches(level.grid, k.x, k.y) }
+    for r in FREIGHT_YARD_RESERVES { assert bot.reaches(level.grid, tc.sim.tile_center(r.tx), tc.sim.tile_center(r.ty)) }
+    // Every way out is on the map and can be walked to.
+    for e in tc.sim.WAYS {
+        let found = false
+        for ty in 0..level.grid.h {
+            for tx in 0..level.grid.w {
+                if level.grid.at(tx, ty) == e.tile() && bot.reaches(level.grid, tc.sim.tile_center(tx), tc.sim.tile_center(ty)) { found = true }
+            }
+        }
+        assert found
+    }
 }

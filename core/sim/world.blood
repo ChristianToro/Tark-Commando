@@ -23,9 +23,15 @@ pub const BTN_KIT: u32 = 8192
 pub const GUN_SHIFT: u32 = 14
 /// Treat the most urgent wound.
 pub const BTN_HEAL: u32 = 131072
+/// Search whatever is in reach, on the bag screen. Again closes it.
+pub const BTN_USE: u32 = 262144
+/// Search it and take what fits, without looking.
+pub const BTN_GRAB: u32 = 524288
+/// Open or close the bags. The raid goes on.
+pub const BTN_BAG: u32 = 1048576
 
-/// Bytes in one recorded input: buttons, aim x, aim y (little-endian 32-bit each).
-pub const INPUT_BYTES: u64 = 12
+/// Bytes in one recorded input: buttons, aim x, aim y, command (little-endian 32-bit each).
+pub const INPUT_BYTES: u64 = 16
 
 // Feel. Speeds are 1/256 px per tick, times are ticks, distances are 1/256 px.
 priv const PX: i32 = 256
@@ -40,8 +46,6 @@ priv const HIT_RADIUS: i32 = 7 * PX
 priv const AIM_SLOWS: i32 = 40
 priv const MUZZLE: i32 = 11 * PX
 
-pub const GRENADES_START: i32 = 5
-pub const GRENADES_MAX: i32 = 8
 priv const THROW_EVERY: i32 = 30
 pub const THROW_RANGE: i32 = 150 * PX
 priv const FUSE_AFTER_LANDING: i32 = 10
@@ -67,10 +71,13 @@ pub struct Input {
     pub buttons: u32 = 0
     pub aim_x: i32 = 0
     pub aim_y: i32 = 0
+    /// One action on the bag screen: see `command_word`. 0 is none.
+    pub cmd: u32 = 0
 }
 
+/// Late is still being inside when time runs out: as bad as dying.
 @derive(Copy, Eq, Show)
-pub enum Phase { Playing, Dead, Out }
+pub enum Phase { Playing, Dead, Out, Late }
 
 @derive(Copy)
 pub struct Player {
@@ -80,14 +87,12 @@ pub struct Player {
     pub vy: i32 = 0
     pub aim: tc.math.Vec2
     pub body: Body
-    pub pouch: Pouch = Pouch {}
     /// The medicine in hand, and ticks until it works.
     pub using: Option<Med> = .None
     pub use_timer: i32 = 0
     pub hurt: i32 = 0
     pub walked: i32 = 0
     pub armour: Armour = Armour {}
-    pub grenades: i32 = GRENADES_START
     pub throw_wait: i32 = 0
 }
 
@@ -117,6 +122,8 @@ pub struct Foe {
     pub route: Route = Route {}
     pub stuck: i32 = 0
     pub strolling: bool = false
+    /// Sent in after the player: it keeps coming from any distance.
+    pub hunter: bool = false
 }
 
 pub fn Foe.spawn(s: Spawn, timer: i32) -> Foe {
@@ -167,7 +174,20 @@ pub struct World {
     pub foes: Vec<Foe>
     pub bullets: Vec<Bullet>
     pub grenades: Vec<Grenade>
-    pub pickups: Vec<Pickup>
+    pub loots: Vec<Loot>
+    /// The container being searched or looked through.
+    pub open: Option<u64>
+    /// Taking everything without looking.
+    pub grab: bool
+    /// The bag screen is up.
+    pub screen: bool
+    /// Ticks spent waiting at an exit.
+    pub leaving: i32
+    /// Enemies still to be sent in.
+    pub reserves: Vec<tc.content.Reserve>
+    pub alarm: i32
+    /// What was carried in, in worth.
+    pub brought: i32
     pub nav: Nav
     /// Sparks, smoke, sound cues. Never read by the rules, so it is left out of the hash.
     pub fx: Fx
@@ -178,7 +198,13 @@ pub fn World.new(seed: u64) -> World {
     let rng = std.rand.seeded(seed)
     let foes: Vec<Foe> = Vec.with_capacity<Foe>(level.foes.len())
     for s in level.foes { foes.push(Foe.spawn(s, rng.range_i32(30, 150))) }
+    let loots: Vec<Loot> = Vec.with_capacity<Loot>(level.caches.len() + level.foes.len())
+    // Its own random stream, so a change to the loot tables can't change how a fight goes.
+    let luck = std.rand.seeded(seed ^ 0x1007)
+    for c in level.caches { loots.push(Loot.cache(c, mut luck)) }
     let start = level.player
+    let rig = Rig.sampler()
+    let brought = rig.load.worth()
     let w = World {
         seed
         tick: 0
@@ -192,11 +218,18 @@ pub fn World.new(seed: u64) -> World {
         nav: Nav.new(level.grid.tiles.len())
         grid: level.grid
         player: Player { x: start.x, y: start.y, body: Body.player(), aim: tc.math.Vec2 { x: 0, y: -tc.math.UNIT } }
-        rig: Rig.sampler()
+        rig
         foes
         bullets: Vec.with_capacity<Bullet>(64)
         grenades: Vec.with_capacity<Grenade>(8)
-        pickups: level.pickups
+        loots
+        open: .None
+        grab: false
+        screen: false
+        leaving: 0
+        reserves: [r for r in tc.content.FREIGHT_YARD_RESERVES]
+        alarm: 0
+        brought
         fx: Fx.new(seed)
     }
     w.cam = w.camera_goal()
@@ -207,6 +240,7 @@ pub fn World.new(seed: u64) -> World {
 pub fn World.crowd(seed: u64, n: u64) -> World {
     let w = World.new(seed)
     w.foes.clear()
+    w.reserves.clear()
     w.player.body.hp = [1_000_000, 1_000_000, 1_000_000, 1_000_000, 1_000_000]
     w.player.body.full = w.player.body.hp
     let tries: u64 = 0
@@ -264,8 +298,11 @@ pub fn World.step(mut w: World, input: Input) {
     let pressed = input.buttons & (w.prev_buttons ^ 0xffff_ffff)
     w.prev_buttons = input.buttons
     // The aim comes straight from the host, so bound it before it enters the state.
-    w.aim.x = tc.math.clamp(input.aim_x, 0, VIEW_W * PX)
-    w.aim.y = tc.math.clamp(input.aim_y, 0, VIEW_H * PX)
+    // On the bag screen the cursor belongs to the bags, so neither the gun nor the camera follows it.
+    if !w.screen {
+        w.aim.x = tc.math.clamp(input.aim_x, 0, VIEW_W * PX)
+        w.aim.y = tc.math.clamp(input.aim_y, 0, VIEW_H * PX)
+    }
     w.fx.step(w.tick)
 
     if !(w.phase is .Playing) {
@@ -276,7 +313,9 @@ pub fn World.step(mut w: World, input: Input) {
             return
         }
     } else {
-        w.step_player(input.buttons, pressed)
+        w.step_player(input.buttons, pressed, input.cmd)
+        w.reinforce()
+        if w.tick + 1 >= RAID_TICKS { w.end(.Late) }
     }
     w.step_foes()
     w.step_bullets()
@@ -285,8 +324,13 @@ pub fn World.step(mut w: World, input: Input) {
     w.tick += 1
 }
 
-priv fn World.step_player(mut w: World, buttons: u32, pressed: u32) {
-    let tending = w.tend(pressed)
+priv fn World.step_player(mut w: World, held: u32, fresh: u32, cmd: u32) {
+    // With the bags open, everything but walking and closing them waits.
+    let rummaging = w.rummage(fresh)
+    let buttons = if rummaging { held & MOVES } else { held }
+    let pressed = if rummaging { 0 } else { fresh }
+    w.command(cmd)
+    let tending = w.tend(pressed) || rummaging
     let p = w.player
     let dx: i32 = (if buttons & BTN_RIGHT != 0 { 1 } else { 0 }) - (if buttons & BTN_LEFT != 0 { 1 } else { 0 })
     let dy: i32 = (if buttons & BTN_DOWN != 0 { 1 } else { 0 }) - (if buttons & BTN_UP != 0 { 1 } else { 0 })
@@ -313,9 +357,8 @@ priv fn World.step_player(mut w: World, buttons: u32, pressed: u32) {
     p.hurt = std.num.max(p.hurt - 1, 0)
     p.throw_wait = std.num.max(p.throw_wait - 1, 0)
     p.body.step(w.tick)
-    let throwing = pressed & BTN_GRENADE != 0 && p.throw_wait == 0 && p.grenades > 0
+    let throwing = pressed & BTN_GRENADE != 0 && p.throw_wait == 0 && !tending && w.rig.load.spend(.Grenade)
     if throwing {
-        p.grenades -= 1
         p.throw_wait = THROW_EVERY
     }
     w.player = p
@@ -329,9 +372,11 @@ priv fn World.step_player(mut w: World, buttons: u32, pressed: u32) {
     if tell.shot is .Some(round) { w.fire(round, moving) }
     w.handling_sounds(tell)
     if throwing { w.throw_grenade(std.num.min(tc.math.length(aim_dx, aim_dy), THROW_RANGE)) }
-    w.collect()
-    if w.grid.at(w.player.x / TILE, w.player.y / TILE) == T_EXIT { w.end(.Out) }
+    w.settle()
+    w.try_leaving()
 }
+
+priv const MOVES: u32 = 15
 
 /// Runs the medicine in hand, or starts on the most urgent wound. True while both hands are busy.
 priv fn World.tend(mut w: World, pressed: u32) -> bool {
@@ -343,13 +388,14 @@ priv fn World.tend(mut w: World, pressed: u32) -> bool {
         }
         w.player.use_timer -= 1
         if w.player.use_timer <= 0 {
-            let _ = w.player.pouch.treat(m, mut w.player.body)
+            let pouch = w.rig.pouch()
+            if pouch.treat(m, mut w.player.body) { let _ = w.rig.load.spend(.Cure(m)) }
             w.player.using = .None
         }
         return true
     }
     if pressed & BTN_HEAL == 0 || !(w.rig.action is .Ready) { return false }
-    let .Some(m) = w.player.pouch.choose(w.player.body) else {
+    let .Some(m) = w.rig.pouch().choose(w.player.body) else {
         w.fx.cue(.Empty, w.player.x, w.player.y, w.tick)
         return false
     }
@@ -359,44 +405,13 @@ priv fn World.tend(mut w: World, pressed: u32) -> bool {
     true
 }
 
+pub fn Phase.id(p: Phase) -> u64 { match p { .Playing => 0, .Dead => 1, .Out => 2, .Late => 3 } }
+
 pub fn World.end(mut w: World, phase: Phase) {
     if w.phase is .Playing {
+        w.shut()
         w.phase = phase
         w.phase_ticks = 0
-    }
-}
-
-priv fn World.collect(mut w: World) {
-    let i: u64 = 0
-    while i < w.pickups.len() {
-        let k = w.pickups[i]
-        let near = tc.math.length(k.x - w.player.x, k.y - w.player.y) < 13 * PX
-        let wanted = match k.kind {
-            .Grenades => w.player.grenades < GRENADES_MAX,
-            .Medkit => w.player.pouch.count[Med.Medkit.id()] < MED_MAX,
-            .Medicine => true,
-            .Ammo => true,
-            .Vest => w.player.armour.left < Armour.vest().left,
-        }
-        if near && wanted {
-            match k.kind {
-                .Grenades => { w.player.grenades = std.num.min(w.player.grenades + 3, GRENADES_MAX) }
-                .Medkit => {
-                    w.player.pouch.add(.Medkit, 1)
-                    w.player.pouch.add(.Bandage, 1)
-                }
-                .Medicine => {
-                    w.player.pouch.add(.Bandage, 2)
-                    for m in [Med.Tourniquet, .Splint, .Painkillers] { w.player.pouch.add(m, 1) }
-                }
-                .Ammo => w.rig.resupply(),
-                .Vest => { w.player.armour = Armour.vest() }
-            }
-            w.fx.cue(.Pickup, k.x, k.y, w.tick)
-            let _ = w.pickups.swap_remove(i) ?? k
-        } else {
-            i += 1
-        }
     }
 }
 
@@ -634,25 +649,24 @@ pub fn World.hash(w: World) -> u64 {
     let h = tc.math.mix(tc.math.FNV_OFFSET, w.tick)
     h = tc.math.mix(h, w.seed)
     h = tc.math.mix(h, w.rng.state)
-    h = tc.math.mix(h, match w.phase { .Playing => 0, .Dead => 1, .Out => 2 })
+    h = tc.math.mix(h, w.phase.id())
     h = tc.math.mix_i32(h, w.phase_ticks)
     h = tc.math.mix_i32(h, w.kills)
     h = tc.math.mix(h, w.prev_buttons.to_u64())
     for v in [w.cam, w.aim, w.player.aim] { h = hash_vec(h, v) }
     h = w.rig.hash(h)
     let p = w.player
-    for v in [p.x, p.y, p.vx, p.vy, p.use_timer, p.hurt, p.walked, p.armour.class, p.armour.left, p.grenades, p.throw_wait] {
+    for v in [p.x, p.y, p.vx, p.vy, p.use_timer, p.hurt, p.walked, p.armour.class, p.armour.left, p.throw_wait, w.leaving, w.alarm, w.brought] {
         h = tc.math.mix_i32(h, v)
     }
     h = p.body.hash(h)
-    for i in 0..5 { h = tc.math.mix_i32(h, p.pouch.count[i]) }
     h = tc.math.mix(h, match p.using { .Some(m) => m.id() + 1, .None => 0 })
     for s in w.foes {
         for v in [s.face, s.go, s.known, s.goal] { h = hash_vec(h, v) }
         h = s.body.hash(h)
         for i in 0..s.route.len { h = tc.math.mix_i32(h, s.route.tiles[i]) }
         h = tc.math.mix(h, s.route.at)
-        for v in [s.kind.id(), s.stuck, if s.strolling { 1 } else { 0 }, s.x, s.y, s.timer, s.shots, s.hurt, s.walked, s.armour.class, s.armour.left] { h = tc.math.mix_i32(h, v) }
+        for v in [s.kind.id(), s.stuck, if s.strolling { 1 } else { 0 }, if s.hunter { 1 } else { 0 }, s.x, s.y, s.timer, s.shots, s.hurt, s.walked, s.armour.class, s.armour.left] { h = tc.math.mix_i32(h, v) }
         h = tc.math.mix(h, match s.mood {
             .Patrol => 0, .Investigate => 1, .Search => 2, .Engage => 3, .Aim => 4,
             .Burst => 5, .Cover => 6, .Flank => 7, .Flee => 8, .Dead => 9,
@@ -668,8 +682,19 @@ pub fn World.hash(w: World) -> u64 {
         h = hash_vec(hash_vec(h, g.from), g.to)
         h = tc.math.mix_i32(tc.math.mix_i32(h, g.age), g.flight)
     }
-    h = tc.math.mix(h, w.pickups.len())
-    for k in w.pickups { h = tc.math.mix_i32(tc.math.mix_i32(h, k.x), k.y) }
+    h = tc.math.mix(h, w.loots.len())
+    for l in w.loots {
+        for v in [l.x, l.y, l.kind.id(), l.search] { h = tc.math.mix_i32(h, v) }
+        h = l.bag.hash(h)
+    }
+    h = tc.math.mix(h, match w.open { .Some(i) => i + 1, .None => 0 })
+    h = tc.math.mix(h, (if w.grab { 1 } else { 0 }) + (if w.screen { 2 } else { 0 }))
+    h = tc.math.mix(h, w.reserves.len())
+    for r in w.reserves {
+        let due: u64 = match r.trigger { .Row(row) => row.to_u64() * 2 + 1, .After(tick) => tick * 2 }
+        h = tc.math.mix(h, due)
+        for v in [r.kind.id(), r.tx, r.ty] { h = tc.math.mix_i32(h, v) }
+    }
     for t in w.grid.tiles { h = tc.math.mix(h, t.to_u64()) }
     for v in w.grid.hp { h = tc.math.mix_i32(h, v) }
     h
@@ -683,6 +708,7 @@ pub fn Input.read(log: [u8], at: u64) -> Input {
         buttons: std.bytes.load_u32_le(log, at)
         aim_x: std.bytes.load_u32_le(log, at + 4).to_i32()
         aim_y: std.bytes.load_u32_le(log, at + 8).to_i32()
+        cmd: std.bytes.load_u32_le(log, at + 12)
     }
 }
 
@@ -691,4 +717,5 @@ pub fn Input.write(i: Input, mut log: std.bytes.Bytes) {
     log.push_u32_le(i.buttons)
     log.push_u32_le(i.aim_x.to_u32())
     log.push_u32_le(i.aim_y.to_u32())
+    log.push_u32_le(i.cmd)
 }

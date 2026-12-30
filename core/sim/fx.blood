@@ -4,9 +4,9 @@ namespace tc.sim
 
 /// Sound cues. The numbers are the ids `tc_sfx` takes.
 @derive(Copy, Eq)
-pub enum Cue { Shot, StrayShot, HitBody, HitWall, Explosion, Reload, Empty, Throw, Hurt, Pickup, Break, Kill, ShotRifle, ShotHeavy, ShotShell, ShotQuiet, Jam, Rack, Shell, Check, Draw, Plate, Heal }
+pub enum Cue { Shot, StrayShot, HitBody, HitWall, Explosion, Reload, Empty, Throw, Hurt, Pickup, Break, Kill, ShotRifle, ShotHeavy, ShotShell, ShotQuiet, Jam, Rack, Shell, Check, Draw, Plate, Heal, Search, Alarm }
 
-pub const CUES: u32 = 23
+pub const CUES: u32 = 25
 
 pub fn Cue.id(c: Cue) -> u32 {
     match c {
@@ -14,6 +14,7 @@ pub fn Cue.id(c: Cue) -> u32 {
         .Empty => 6, .Throw => 7, .Hurt => 8, .Pickup => 9, .Break => 10, .Kill => 11,
         .ShotRifle => 12, .ShotHeavy => 13, .ShotShell => 14, .ShotQuiet => 15, .Jam => 16, .Rack => 17,
         .Shell => 18, .Check => 19, .Draw => 20, .Plate => 21, .Heal => 22,
+        .Search => 23, .Alarm => 24,
     }
 }
 

@@ -9,10 +9,11 @@ function mashed(seed, ticks) {
   const next = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s; };
   let buttons = 0;
   for (let t = 0; t < ticks; t++) {
-    if (t % 11 === 0) buttons = next() >>> 14;
+    if (t % 11 === 0) buttons = next() >>> 11;
     log.writeUInt32LE(buttons, t * INPUT_BYTES);
     log.writeInt32LE(next() | 0, t * INPUT_BYTES + 4);
     log.writeInt32LE((next() >>> 8) % 70000, t * INPUT_BYTES + 8);
+    log.writeUInt32LE(next() >>> 12, t * INPUT_BYTES + 12);
   }
   return log;
 }
@@ -40,20 +41,22 @@ for (const [kind, seed] of cases) {
   });
 }
 
-test('memory is flat over many raids', async () => {
+// Two halves, so they can run side by side. Each is over 100,000 steps.
+for (const seed of [1, 3]) test(`memory is flat over many raids, seed ${seed}`, async () => {
   const game = await Game.load(wasm);
-  const { log } = botRaid(1);
+  const { log } = botRaid(seed);
   const raid = () => {
-    game.open(1n);
+    game.open(BigInt(seed));
     for (let at = 0; at < log.length; at += INPUT_BYTES) {
-      game.step(log.readUInt32LE(at), log.readInt32LE(at + 4), log.readInt32LE(at + 8));
+      game.step(log.readUInt32LE(at), log.readInt32LE(at + 4), log.readInt32LE(at + 8), log.readUInt32LE(at + 12));
       game.frame();
+      if (at % (INPUT_BYTES * 50) === 0) game.panel();
     }
   };
   raid();
   raid();
   const before = game.memoryBytes;
-  for (let n = 0; n < 40; n++) raid();
+  for (let n = 0; n < 18; n++) raid();
   expect(game.memoryBytes).toBe(before);
 });
 
@@ -128,10 +131,10 @@ test('health: wounds show, and H treats them', async ({ page }) => {
     const { game, log } = window.lab;
     const v = new DataView(log.buffer);
     game.open(1n);
-    for (let t = 0; t < log.length / 12; t++) {
-      const buttons = v.getUint32(t * 12, true);
-      if (buttons & 131072) break;
-      game.step(buttons, v.getInt32(t * 12 + 4, true), v.getInt32(t * 12 + 8, true));
+    for (let t = 0; t < log.length / 16; t++) {
+      const buttons = v.getUint32(t * 16, true);
+      if (buttons & 131072 && game.frame()[19] === 0) break;
+      game.step(buttons, v.getInt32(t * 16 + 4, true), v.getInt32(t * 16 + 8, true), v.getUint32(t * 16 + 12, true));
     }
     const draw = () => {
       const words = game.frame();
@@ -159,12 +162,9 @@ test('screens: start, firefights, death and escape', async ({ page }) => {
   const runTo = (from, to) => page.evaluate(({ from, to }) => {
     const { game, log } = window.lab;
     const v = new DataView(log.buffer);
-    const end = Math.min(to, log.length / 12);
-    for (let t = from; t < end; t++) game.step(v.getUint32(t * 12, true), v.getInt32(t * 12 + 4, true), v.getInt32(t * 12 + 8, true));
-    const words = game.frame();
-    window.tc.renderer.draw(words);
-    window.tc.hud.draw(words);
-    return words[8];
+    const end = Math.min(to, log.length / 16);
+    for (let t = from; t < end; t++) game.step(v.getUint32(t * 16, true), v.getInt32(t * 16 + 4, true), v.getInt32(t * 16 + 8, true), v.getUint32(t * 16 + 12, true));
+    return window.tc.paint(game);
   }, { from, to });
   await page.evaluate(() => window.lab.game.open(3n));
   let at = 0;
@@ -175,6 +175,7 @@ test('screens: start, firefights, death and escape', async ({ page }) => {
   }
   expect(await runTo(at, 1e9)).toBe(2);
   await expect(page.locator('#message')).toContainText('You made it out');
+  await expect(page.locator('#message')).toContainText('Carried out: worth');
   await shot('escaped');
 
   // Run up the middle without shooting until it goes wrong.
@@ -187,11 +188,108 @@ test('screens: start, firefights, death and escape', async ({ page }) => {
       words = game.frame();
       if (words[8] !== 0 && words[9] > 45) break;
     }
-    window.tc.renderer.draw(words);
-    window.tc.hud.draw(words);
-    return words[8];
+    return window.tc.paint(game);
   });
   expect(phase).toBe(1);
   await expect(page.locator('#message')).toContainText('You died');
+  await expect(page.locator('#message')).toContainText('Lost: everything carried');
   await shot('died');
+});
+
+// Where the middle of a cell is on the page.
+const cell = (page, bag, x, y) => page.locator(`.grid[data-bag="${bag}"]`).evaluate((el, at) => {
+  const box = el.getBoundingClientRect();
+  const size = box.width / Number(el.dataset.columns);
+  return { x: box.left + (at.x + 0.5) * size, y: box.top + (at.y + 0.5) * size };
+}, { x, y });
+
+const contents = (page, bag) => page.evaluate((n) => window.tc.game.panel().bags[n].items.map((i) => `${i.name}@${i.x},${i.y}`), bag);
+
+test('bags: open, drag, send across, drop, and the raid goes on', async ({ page }) => {
+  await open(page);
+  // Down by the bottom wall, out of sight.
+  await page.keyboard.down('KeyS');
+  await page.waitForTimeout(700);
+  await page.keyboard.up('KeyS');
+  await page.keyboard.press('Tab');
+  await expect(page.locator('#bags')).toBeVisible();
+  const before = await contents(page, 0);
+  const clock = await page.locator('#clock').textContent();
+  expect(before[0]).toBe('SMG magazine@0,0');
+
+  // Drag the first magazine to the bottom of the backpack.
+  const from = await cell(page, 0, 0, 0);
+  const to = await cell(page, 1, 5, 5);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await expect(page.locator('.ghost')).toBeVisible();
+  await page.screenshot({ path: 'test-results/bags.png' });
+  await page.mouse.up();
+  await expect.poll(() => contents(page, 0)).toHaveLength(before.length - 1);
+  expect((await contents(page, 1)).some((i) => /^SMG magazine@5,[45]$/.test(i))).toBe(true);
+
+  // A click sends it back; dragging it off the bags drops it.
+  await page.mouse.click(to.x, to.y);
+  await expect.poll(() => contents(page, 0)).toHaveLength(before.length);
+  const all = (await contents(page, 0)).length + (await contents(page, 1)).length;
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x - 250, from.y, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await contents(page, 0)).length + (await contents(page, 1)).length).toBe(all - 1);
+
+  await expect(page.locator('#clock')).not.toHaveText(clock);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#bags')).toBeHidden();
+  await expect(page.locator('#pause')).toBeHidden();
+  // What was dropped is on the ground, and can be picked up again.
+  await expect(page.locator('#prompt')).toContainText('On the ground');
+  await page.keyboard.press('KeyF');
+  await expect.poll(async () => (await contents(page, 0)).length + (await contents(page, 1)).length).toBe(all);
+});
+
+test('pause stops the raid, and nothing pressed meanwhile counts', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#pause')).toBeVisible();
+  const hash = () => page.evaluate(() => String(window.tc.game.hash()));
+  const before = await hash();
+  await page.keyboard.press('KeyG');
+  await page.mouse.click(400, 200);
+  await page.waitForTimeout(300);
+  expect(await hash()).toBe(before);
+  const grenades = await page.evaluate(() => window.tc.game.frame()[12]);
+  await page.keyboard.press('KeyP');
+  await expect(page.locator('#pause')).toBeHidden();
+  await expect.poll(hash).not.toBe(before);
+  expect(await page.evaluate(() => window.tc.game.frame()[12])).toBe(grenades);
+});
+
+test('searching a container shows what is inside once it is done', async ({ page }) => {
+  const { log } = botRaid(1);
+  await lab(page, log);
+  // Follow the bot to the first thing it grabs, and open it on the screen instead.
+  const seen = await page.evaluate(() => {
+    const { game, log } = window.lab;
+    const v = new DataView(log.buffer);
+    game.open(1n);
+    for (let t = 0; t < log.length / 16; t++) {
+      const buttons = v.getUint32(t * 16, true);
+      if (buttons & 524288) break;
+      game.step(buttons, v.getInt32(t * 16 + 4, true), v.getInt32(t * 16 + 8, true), v.getUint32(t * 16 + 12, true));
+    }
+    const near = game.frame()[49];
+    game.step(262144, 0, 0);
+    window.tc.paint(game);
+    const during = document.querySelector('#loot').textContent;
+    for (let t = 0; t < 90 && game.panel().bags[2]?.hidden; t++) game.step(0, 0, 0);
+    window.tc.paint(game);
+    return { near, during, items: document.querySelectorAll('#loot .item').length, listed: game.panel().bags[2].items.length };
+  });
+  expect(seen.near).toBeGreaterThanOrEqual(0);
+  expect(seen.during).toContain('searching...');
+  expect(seen.items).toBeGreaterThan(0);
+  expect(seen.items).toBe(seen.listed);
+  await page.screenshot({ path: 'test-results/searching.png' });
 });

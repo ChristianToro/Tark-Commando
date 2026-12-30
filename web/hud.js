@@ -4,8 +4,14 @@ import { H } from './render.js';
 const MAGAZINE = ['full', 'about half', 'nearly empty', 'empty', '?'];
 const MODES = ['semi', 'burst', 'auto'];
 const ACTIONS = ['', 'reloading', 'loading', 'clearing jam', 'checking magazine', 'drawing', 'changing attachments',
-  'bandaging', 'tying a tourniquet', 'splinting', 'using a medkit', 'taking painkillers'];
+  'bandaging', 'tying a tourniquet', 'splinting', 'using a medkit', 'taking painkillers', 'searching'];
+const ENDINGS = ['', 'You died', 'You made it out', 'Time ran out'];
 const MEDS = ['Bandage', 'Tourniquet', 'Splint', 'Medkit', 'Painkillers'];
+
+const time = (ticks) => {
+  const s = Math.ceil(ticks / 60);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
 
 export class Hud {
   constructor(root, names) {
@@ -14,6 +20,9 @@ export class Hud {
     this.gun = root.querySelector('#gun');
     this.message = root.querySelector('#message');
     this.help = root.querySelector('#help');
+    this.clock = root.querySelector('#clock');
+    this.prompt = root.querySelector('#prompt');
+    this.report = null;
     this.shown = '';
   }
 
@@ -21,17 +30,50 @@ export class Hud {
     const phase = words[H.PHASE];
     const ready = words[H.PHASE_TICKS] > 40;
     const key = [phase, ready, ...words.subarray(H.HP, H.HURT), ...words.subarray(H.GUN, H.PROGRESS), ...words.subarray(H.JAMMED, H.SIGHTS), ...words.subarray(H.LIGHT, H.RELIEF), words[H.RELIEF] > 0,
-      ...words.subarray(H.MEDS, H.PAIN + 1)].join();
+      ...words.subarray(H.MEDS, H.TIME), Math.ceil(words[H.TIME] / 60), ...words.subarray(H.NEAR, H.LEAVING), words[H.ALARM] > 0, this.report !== null].join();
     if (key === this.shown) return;
     this.shown = key;
     this.hp.textContent = this.bodyText(words);
     this.hp.classList.toggle('low', words[H.HP] <= 35 || words[H.HEAVY] !== 0);
     this.gun.textContent = this.gunText(words);
     this.gun.classList.toggle('low', words[H.JAMMED] === 1 || words[H.MAGAZINE] === 2 || words[H.MAGAZINE] === 3);
-    if (words[H.KILLS] > 0) this.help.hidden = true;
+    this.gun.hidden = words[H.SCREEN] === 1;
+    this.hp.hidden = words[H.SCREEN] === 1;
+    if (words[H.KILLS] > 0 || words[H.SCREEN]) this.help.hidden = true;
+    this.clock.textContent = this.clockText(words);
+    this.clock.classList.toggle('low', words[H.TIME] < 3600 || words[H.ALARM] > 0);
+    this.prompt.textContent = phase === 0 && !words[H.SCREEN] ? this.promptText(words) : '';
     this.message.hidden = phase === 0;
-    const title = phase === 1 ? 'You died' : 'You made it out';
-    this.message.textContent = `${title}\n${words[H.KILLS]} enemies killed\n${ready ? 'Click or press Enter to go again' : ' '}`;
+    if (phase === 0) this.report = null;
+    this.message.textContent = [
+      ENDINGS[phase], `${words[H.KILLS]} enemies killed`, ...this.reportLines(phase), '', ready ? 'Click or press Enter to go again' : ' ',
+    ].join('\n');
+  }
+
+  // Dying loses everything carried, so say what that was.
+  reportLines(phase) {
+    if (!this.report) return [];
+    const { ticks, worth, brought, goods } = this.report;
+    const out = phase === 2;
+    const found = goods.map((g) => (g.count > 1 ? `${g.count} x ${g.name}` : g.name));
+    const rows = [];
+    for (let i = 0; i < found.length; i += 3) rows.push(found.slice(i, i + 3).join(', '));
+    return [
+      `${time(ticks)} in the yard`, '',
+      out ? `Carried out: worth ${worth} (${worth >= brought ? '+' : ''}${worth - brought})` : `Lost: everything carried, worth ${worth}`,
+      ...rows,
+    ];
+  }
+
+  clockText(words) { return words[H.ALARM] > 0 ? `${time(words[H.TIME])}\nReinforcements!` : time(words[H.TIME]); }
+
+  promptText(words) {
+    const way = this.names.ways[words[H.EXIT]];
+    if (way && words[H.EXIT_OPEN]) return `${way}: hold on...`;
+    if (words[H.EXIT] === 1) return `${way}: flooded`;
+    if (words[H.EXIT] === 2) return `${way}: wants goods worth ${words[H.FARE]}, you have ${words[H.GOODS]}`;
+    if (words[H.NEAR] >= 0 && words[H.ACTION] === 0) return `${this.names.loot[words[H.NEAR]]}   E: search   F: take all`;
+    return '';
   }
 
   bodyText(words) {

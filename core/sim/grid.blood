@@ -9,15 +9,18 @@ pub const T_GRAVEL: u8 = 0
 pub const T_CONCRETE: u8 = 1
 pub const T_RAIL: u8 = 2
 pub const T_RUBBLE: u8 = 3
+/// The three ways out: see `Way`.
 pub const T_EXIT: u8 = 4
+pub const T_DRAIN: u8 = 5
+pub const T_TRUCK: u8 = 6
 /// Every tile from here on blocks movement.
-pub const T_WALL: u8 = 5
-pub const T_BOX_RED: u8 = 6
-pub const T_BOX_BLUE: u8 = 7
-pub const T_CRATE: u8 = 8
-pub const T_SANDBAG: u8 = 9
-pub const T_GATE: u8 = 10
-pub const T_FENCE: u8 = 11
+pub const T_WALL: u8 = 7
+pub const T_BOX_RED: u8 = 8
+pub const T_BOX_BLUE: u8 = 9
+pub const T_CRATE: u8 = 10
+pub const T_SANDBAG: u8 = 11
+pub const T_GATE: u8 = 12
+pub const T_FENCE: u8 = 13
 
 pub struct Grid {
     pub w: i32
@@ -123,7 +126,7 @@ pub struct Level {
     pub grid: Grid
     pub player: tc.math.Vec2
     pub foes: Vec<Spawn>
-    pub pickups: Vec<Pickup>
+    pub caches: Vec<Cache>
 }
 
 @derive(Copy)
@@ -135,14 +138,12 @@ pub struct Spawn {
     pub plated: bool
 }
 
-@derive(Copy, Eq)
-pub enum PickupKind { Grenades, Medkit, Ammo, Vest, Medicine }
-
+/// Where a container stands.
 @derive(Copy)
-pub struct Pickup {
+pub struct Cache {
     pub x: i32
     pub y: i32
-    pub kind: PickupKind
+    pub kind: LootKind
 }
 
 pub fn tile_center(t: i32) -> i32 { t * TILE + TILE / 2 }
@@ -153,6 +154,8 @@ priv fn tile_of(c: u8) -> Option<u8> {
         ',' => .Some(T_CONCRETE),
         '=' => .Some(T_RAIL),
         'E' => .Some(T_EXIT),
+        'D' => .Some(T_DRAIN),
+        'T' => .Some(T_TRUCK),
         '#' => .Some(T_WALL),
         'r' => .Some(T_BOX_RED),
         'b' => .Some(T_BOX_BLUE),
@@ -175,12 +178,25 @@ priv fn foe_of(c: u8) -> Option<tc.content.FoeKind> {
     }
 }
 
+priv fn cache_of(c: u8) -> Option<LootKind> {
+    match c {
+        'g' => .Some(.Grenades),
+        'm' => .Some(.Medkit),
+        'h' => .Some(.Medicine),
+        'a' => .Some(.Ammo),
+        'v' => .Some(.Vest),
+        'c' => .Some(.Case),
+        't' => .Some(.Tools),
+        _ => .None,
+    }
+}
+
 /// Reads an ASCII map. A spawn letter stands on the same ground as the tile to its left.
 pub fn Level.parse(text: str) -> Level {
     let tiles: Vec<u8> = []
     let hp: Vec<i32> = []
     let foes: Vec<Spawn> = []
-    let pickups: Vec<Pickup> = []
+    let caches: Vec<Cache> = []
     let player = tc.math.Vec2 { x: 0, y: 0 }
     let w: i32 = 0
     let h: i32 = 0
@@ -198,16 +214,12 @@ pub fn Level.parse(text: str) -> Level {
             }
             if c == 'P' { player = tc.math.Vec2 { x, y } }
             if foe_of(c) is .Some(kind) { foes.push(Spawn { x, y, kind, plated: c == 'A' }) }
-            if c == 'g' { pickups.push(Pickup { x, y, kind: .Grenades }) }
-            if c == 'm' { pickups.push(Pickup { x, y, kind: .Medkit }) }
-            if c == 'a' { pickups.push(Pickup { x, y, kind: .Ammo }) }
-            if c == 'h' { pickups.push(Pickup { x, y, kind: .Medicine }) }
-            if c == 'v' { pickups.push(Pickup { x, y, kind: .Vest }) }
+            if cache_of(c) is .Some(kind) { caches.push(Cache { x, y, kind }) }
             tiles.push(t)
             hp.push(tile_hp(t))
             ground = if t < T_WALL { t } else { T_GRAVEL }
         }
         h += 1
     }
-    Level { grid: Grid { w, h, tiles, hp }, player, foes, pickups }
+    Level { grid: Grid { w, h, tiles, hp }, player, foes, caches }
 }

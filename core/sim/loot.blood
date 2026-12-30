@@ -1,0 +1,397 @@
+/// Containers and bodies: what is in them, and searching them. Searching takes time and both hands,
+/// and the raid goes on around it.
+namespace tc.sim
+
+@derive(Copy, Eq, Show)
+pub enum LootKind { Body, Grenades, Medkit, Medicine, Ammo, Vest, Case, Tools, Pile }
+
+pub fn LootKind.id(k: LootKind) -> i32 {
+    match k { .Body => 0, .Grenades => 1, .Medkit => 2, .Medicine => 3, .Ammo => 4, .Vest => 5, .Case => 6, .Tools => 7, .Pile => 8 }
+}
+
+pub fn LootKind.name(k: LootKind) -> str {
+    match k {
+        .Body => "Body", .Grenades => "Grenade box", .Medkit => "First aid box", .Medicine => "Medicine box", .Ammo => "Ammunition box",
+        .Vest => "Armour crate", .Case => "Supply case", .Tools => "Toolbox", .Pile => "On the ground",
+    }
+}
+
+/// Ticks to search one. Things on the ground are in plain sight.
+pub fn LootKind.ticks(k: LootKind) -> i32 {
+    match k { .Pile => 0, .Grenades | .Medkit | .Medicine | .Ammo | .Vest => 25, .Body => 50, .Case | .Tools => 80 }
+}
+
+pub struct Loot {
+    pub x: i32
+    pub y: i32
+    pub kind: LootKind
+    pub bag: tc.meta.Bag
+    /// Ticks of searching left before the contents are known.
+    pub search: i32
+}
+
+priv const REACH: i32 = 24 * PX
+
+/// Whether there is any reason to look inside.
+pub fn Loot.tempting(l: Loot) -> bool { l.search > 0 || !l.bag.items.is_empty() }
+
+priv fn chance(mut rng: std.rand.Rng, percent: i32) -> bool { rng.range_i32(0, 100) < percent }
+
+/// Bags are sized so nothing in the tables below can fail to fit.
+priv fn put(mut b: tc.meta.Bag, move item: tc.meta.Item) { let _ = b.add(move item) }
+
+priv fn some(mut b: tc.meta.Bag, t: tc.meta.Thing, count: i32) { put(mut b, tc.meta.Item.of(t, count)) }
+
+/// The goods found lying about, cheap ones more often.
+priv fn any_goods(mut rng: std.rand.Rng) -> tc.meta.Goods {
+    let roll = rng.range_i32(0, 100)
+    if roll < 32 { .Wire } else if roll < 55 { .Board } else if roll < 70 { .Fuel } else if roll < 83 { .Tools } else if roll < 94 { .Watch } else { .Papers }
+}
+
+priv fn any_ammo(mut b: tc.meta.Bag, mut rng: std.rand.Rng, good: bool) {
+    match rng.below(5) {
+        0 => { for _ in 0..2 { put(mut b, tc.meta.Item.mag(.Smg, if good { .NineAp } else { .NineBall }, 30)) } }
+        1 => { put(mut b, tc.meta.Item.mag(.Carbine, if good { .FiveAp } else { .FiveBall }, 30)) }
+        2 => { some(mut b, .Ammo(if good { .Slug } else { .Buck }), 12) }
+        3 => { put(mut b, tc.meta.Item.mag(.Battle, if good { .SevenAp } else { .SevenBall }, 20)) }
+        _ => { put(mut b, tc.meta.Item.mag(.Marksman, if good { .SevenAp } else { .SevenBall }, 10)) }
+    }
+}
+
+/// What a container on the map holds.
+pub fn Loot.cache(c: Cache, mut rng: std.rand.Rng) -> Loot {
+    let b = tc.meta.Bag.new(6, 5)
+    match c.kind {
+        .Grenades => { for _ in 0..3 { some(mut b, .Grenade, 1) } }
+        .Medkit => {
+            some(mut b, .Cure(.Medkit), 1)
+            some(mut b, .Cure(.Bandage), 1)
+        }
+        .Medicine => {
+            some(mut b, .Cure(.Bandage), 2)
+            for m in [Med.Tourniquet, .Splint, .Painkillers] { some(mut b, .Cure(m), 1) }
+        }
+        .Ammo => {
+            // Always something for the gun most people start with.
+            put(mut b, tc.meta.Item.mag(.Smg, .NineBall, 30))
+            any_ammo(mut b, mut rng, false)
+            let good = chance(mut rng, 30)
+            any_ammo(mut b, mut rng, good)
+        }
+        .Vest => { put(mut b, tc.meta.Item.vest(Armour.vest())) }
+        .Case => {
+            any_ammo(mut b, mut rng, true)
+            if chance(mut rng, 50) { some(mut b, .Grenade, 1) }
+            if chance(mut rng, 40) { some(mut b, .Cure(.Medkit), 1) }
+            some(mut b, .Good(any_goods(mut rng)), 1)
+        }
+        .Tools => { for _ in 0..rng.range_i32(2, 4) { some(mut b, .Good(any_goods(mut rng)), 1) } }
+        .Body | .Pile => (),
+    }
+    Loot { x: c.x, y: c.y, kind: c.kind, bag: b, search: c.kind.ticks() }
+}
+
+/// What an enemy leaves behind: what it was shooting, and the armour it was wearing.
+priv fn Loot.body(f: Foe, mut rng: std.rand.Rng) -> Loot {
+    let b = tc.meta.Bag.new(6, 5)
+    if f.armour.left * 5 > f.armour.full { put(mut b, tc.meta.Item.vest(f.armour)) }
+    let rounds = rng.range_i32(4, 25)
+    match f.kind {
+        .Stray => {
+            if chance(mut rng, 45) { put(mut b, tc.meta.Item.mag(if chance(mut rng, 50) { .Pistol } else { .Smg }, .NineScrap, rounds)) }
+            if chance(mut rng, 25) { some(mut b, .Cure(.Bandage), 1) }
+            if chance(mut rng, 25) { some(mut b, .Good(any_goods(mut rng)), 1) }
+        }
+        .Raider => {
+            put(mut b, tc.meta.Item.mag(.Smg, .NineBall, rounds))
+            if chance(mut rng, 40) { some(mut b, .Cure(MEDS[rng.below(5)]), 1) }
+            if chance(mut rng, 25) { some(mut b, .Grenade, 1) }
+            if chance(mut rng, 40) { some(mut b, .Good(any_goods(mut rng)), 1) }
+        }
+        .Custodian => {
+            put(mut b, tc.meta.Item.mag(.Smg, .NineAp, rounds))
+            for _ in 0..2 { if chance(mut rng, 60) { some(mut b, .Good(any_goods(mut rng)), 1) } }
+        }
+        .Marksman => {
+            put(mut b, tc.meta.Item.mag(.Marksman, if chance(mut rng, 50) { .SevenAp } else { .SevenBall }, rounds))
+            if chance(mut rng, 60) { some(mut b, .Good(.Watch), 1) }
+        }
+        .Nest => {
+            some(mut b, .Ammo(.NineBall), 30)
+            put(mut b, tc.meta.Item.mag(.Battle, .SevenBall, 20))
+            if chance(mut rng, 50) { some(mut b, .Good(any_goods(mut rng)), 1) }
+        }
+    }
+    Loot { x: f.x, y: f.y, kind: .Body, bag: b, search: LootKind.Body.ticks() }
+}
+
+/// Leaves something to search where an enemy fell.
+pub fn World.leave_body(mut w: World, f: Foe) {
+    let l = Loot.body(f, mut w.rng)
+    w.loots.push(l)
+}
+
+/// The nearest thing worth searching within arm's reach.
+pub fn World.in_reach(w: World) -> Option<u64> {
+    let best: Option<u64> = .None
+    let least = REACH
+    for i in 0..w.loots.len() {
+        if !w.loots[i].tempting() || !w.can_reach(i) { continue }
+        let d = tc.math.length(w.loots[i].x - w.player.x, w.loots[i].y - w.player.y)
+        if d < least {
+            least = d
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn World.can_reach(w: World, i: u64) -> bool {
+    let x = w.loots[i].x
+    let y = w.loots[i].y
+    let dx = x - w.player.x
+    let dy = y - w.player.y
+    dx.abs() < REACH && dy.abs() < REACH && tc.math.length(dx, dy) < REACH && w.grid.sees(w.player.x, w.player.y, x, y)
+}
+
+/// Whether the open container has been searched. While it is, its contents are in the `LOOT` bag.
+pub fn World.revealed(w: World) -> bool { w.open is .Some(i) && w.loots[i].search <= 0 }
+
+/// Swaps a container's contents into the `LOOT` bag, or back.
+priv fn World.trade_places(mut w: World, i: u64) {
+    std.mem.swap(mut w.rig.load.bags[tc.meta.LOOT], mut w.loots[i].bag)
+}
+
+priv fn World.begin_search(mut w: World, i: u64) {
+    w.open = .Some(i)
+    w.fx.cue(.Search, w.player.x, w.player.y, w.tick)
+    if w.revealed() { w.trade_places(i) }
+}
+
+/// Closes the container. A search left part way carries on from there next time.
+priv fn World.let_go(mut w: World) {
+    if w.open is .Some(i) && w.revealed() { w.trade_places(i) }
+    w.open = .None
+    w.grab = false
+}
+
+pub fn World.shut(mut w: World) {
+    w.let_go()
+    w.screen = false
+}
+
+/// The bag keys and searching. True while it keeps both hands busy.
+pub fn World.rummage(mut w: World, pressed: u32) -> bool {
+    if w.grab && pressed & (BTN_FIRE | BTN_GRENADE | BTN_HEAL) != 0 { w.let_go() }
+    if pressed & BTN_BAG != 0 {
+        let show = !w.screen
+        w.shut()
+        w.screen = show
+    } else if pressed & BTN_USE != 0 {
+        if w.screen {
+            w.shut()
+        } else if w.in_reach() is .Some(i) {
+            w.let_go()
+            w.screen = true
+            w.begin_search(i)
+        }
+    } else if pressed & BTN_GRAB != 0 && w.open.is_none() && !w.screen {
+        if w.in_reach() is .Some(i) {
+            w.grab = true
+            w.begin_search(i)
+        }
+    }
+    if w.open is .Some(i) {
+        if !w.can_reach(i) {
+            w.let_go()
+        } else if w.loots[i].search > 0 {
+            w.loots[i].search -= 1
+            if w.loots[i].search == 0 { w.trade_places(i) }
+        }
+    }
+    if w.grab && w.revealed() {
+        w.grab_all()
+        w.let_go()
+    }
+    w.screen || w.open.is_some()
+}
+
+/// Takes what fits. With no armour on, the best vest there goes straight on.
+priv fn World.grab_all(mut w: World) {
+    let vest: Option<u64> = .None
+    let most: i32 = 0
+    if !w.player.armour.stands() {
+        for i in 0..w.rig.load.bags[tc.meta.LOOT].items.len() {
+            let a = w.rig.load.bags[tc.meta.LOOT].items[i].item.armour
+            if a.guard() > most {
+                most = a.guard()
+                vest = .Some(i)
+            }
+        }
+    }
+    if vest is .Some(i) { w.wear(tc.meta.LOOT, i) }
+    if w.rig.load.take_all() || vest.is_some() { w.fx.cue(.Pickup, w.player.x, w.player.y, w.tick) } else { w.fx.cue(.Empty, w.player.x, w.player.y, w.tick) }
+}
+
+/// Puts on a vest from a bag. The old one takes its place if it fits there, or else goes wherever it can.
+priv fn World.wear(mut w: World, bag: u64, i: u64) {
+    let p = w.rig.load.bags[bag].take(i)
+    let old = w.player.armour
+    w.player.armour = p.item.armour
+    if !old.stands() { return }
+    let off = tc.meta.Item.vest(old)
+    if w.rig.load.bags[bag].free(off.thing, p.spot, .None) {
+        w.rig.load.bags[bag].items.push(tc.meta.Placed { item: off, spot: p.spot })
+    } else if w.rig.load.bags[bag].add(off) is .Some(rest) {
+        w.rig.load.keep(rest)
+    }
+}
+
+pub const CMD_MOVE: u32 = 1
+/// Sends an item to the other side: container to bags, or bags to container.
+pub const CMD_SEND: u32 = 2
+pub const CMD_DROP: u32 = 3
+pub const CMD_USE: u32 = 4
+pub const CMD_TAKE_ALL: u32 = 5
+
+/// Packs a command: three bits of what, then two of bag and six of cell for each end, then turned.
+pub fn command_word(what: u32, from: u64, x: i32, y: i32, to: u64, spot: tc.meta.Spot) -> u32 {
+    what | from.to_u32() << 3 | x.to_u32() << 5 | y.to_u32() << 8 | to.to_u32() << 11 | spot.x.to_u32() << 13 | spot.y.to_u32() << 16 | (if spot.turned { 1 << 19 } else { 0 })
+}
+
+/// Carries out one command from the bag screen. Any word at all is safe.
+pub fn World.command(mut w: World, cmd: u32) {
+    let from = (cmd >> 3 & 3).to_u64()
+    let to = (cmd >> 11 & 3).to_u64()
+    if !w.screen || from > tc.meta.LOOT || to > tc.meta.LOOT { return }
+    let x = (cmd >> 5 & 7).to_i32()
+    let y = (cmd >> 8 & 7).to_i32()
+    let spot = tc.meta.Spot { x: (cmd >> 13 & 7).to_i32(), y: (cmd >> 16 & 7).to_i32(), turned: cmd >> 19 & 1 != 0 }
+    let what = cmd & 7
+    let done = false
+    if what == CMD_MOVE { done = w.rig.load.shift(from, x, y, to, spot) }
+    if what == CMD_SEND { done = w.rig.load.send(from, x, y) }
+    if what == CMD_DROP { done = w.rig.load.drop(from, x, y) }
+    if what == CMD_USE { done = w.use_item(from, x, y) }
+    if what == CMD_TAKE_ALL && w.revealed() {
+        w.grab_all()
+        return
+    }
+    if what != 0 { w.fx.cue(if done { .Pickup } else { .Empty }, w.player.x, w.player.y, w.tick) }
+}
+
+/// Puts on a vest, or starts on some medicine from the player's own bags.
+priv fn World.use_item(mut w: World, from: u64, x: i32, y: i32) -> bool {
+    let .Some(i) = w.rig.load.bags[from].at(x, y) else { return false }
+    match w.rig.load.bags[from].items[i].item.thing {
+        .Vest(_) => {
+            w.wear(from, i)
+            true
+        }
+        .Cure(m) => {
+            if from == tc.meta.LOOT || !m.helps(w.player.body) || w.player.using.is_some() || !(w.rig.action is .Ready) { return false }
+            w.player.using = .Some(m)
+            w.player.use_timer = m.ticks()
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Puts whatever was let go of on the ground at the player's feet.
+pub fn World.settle(mut w: World) {
+    while w.rig.load.dropped.try_pop() is .Some(item) {
+        let left: Option<tc.meta.Item> = .Some(item)
+        for i in 0..w.loots.len() {
+            // The open container's contents are elsewhere just now.
+            if left.is_none() || !(w.loots[i].kind is .Pile) || w.open == .Some(i) || !w.can_reach(i) { continue }
+            let .Some(it) = std.mem.replace(mut left, .None) else { break }
+            left = w.loots[i].bag.add(it)
+        }
+        if left is .Some(it) {
+            let b = tc.meta.Bag.new(6, 5)
+            put(mut b, it)
+            w.loots.push(Loot { x: w.player.x, y: w.player.y, kind: .Pile, bag: b, search: 0 })
+        }
+    }
+}
+
+/// The ways out of a raid.
+@derive(Copy, Eq, Show)
+pub enum Way { Gate, Drain, Truck }
+
+pub const WAYS: [Way; 3] = [.Gate, .Drain, .Truck]
+
+pub fn Way.id(e: Way) -> i32 { match e { .Gate => 0, .Drain => 1, .Truck => 2 } }
+pub fn Way.name(e: Way) -> str { match e { .Gate => "North gate", .Drain => "Storm drain", .Truck => "Smuggler's truck" } }
+pub fn Way.tile(e: Way) -> u8 { match e { .Gate => T_EXIT, .Drain => T_DRAIN, .Truck => T_TRUCK } }
+
+/// The raid is lost when this runs out.
+pub const RAID_TICKS: u64 = 8 * 3600
+/// The storm drain floods this far in.
+pub const DRAIN_SHUTS: u64 = 4 * 3600
+/// The driver wants goods worth this much.
+pub const FARE: i32 = 300
+/// How long to hold out at an exit.
+pub const LEAVE_TICKS: i32 = 180
+
+/// The exit the player is standing in.
+pub fn World.way_here(w: World) -> Option<Way> {
+    let t = w.grid.at(w.player.x / TILE, w.player.y / TILE)
+    for e in WAYS { if e.tile() == t { return .Some(e) } }
+    .None
+}
+
+pub fn World.usable(w: World, e: Way) -> bool {
+    match e { .Gate => true, .Drain => w.tick < DRAIN_SHUTS, .Truck => w.rig.load.goods() >= FARE }
+}
+
+/// Counts down at an exit, and leaves at the end of it.
+pub fn World.try_leaving(mut w: World) {
+    let here = w.way_here()
+    let .Some(e) = here else {
+        w.leaving = 0
+        return
+    }
+    if !w.usable(e) {
+        w.leaving = 0
+        return
+    }
+    w.leaving += 1
+    if w.leaving < LEAVE_TICKS { return }
+    if e is .Truck { let _ = w.rig.load.pay(FARE) }
+    w.end(.Out)
+}
+
+/// Scripted reinforcements come no closer than this, so nobody appears out of thin air.
+priv const ARRIVE_BEYOND: i32 = 300 * PX
+
+/// Brings on the reinforcements whose time has come. Each comes once.
+pub fn World.reinforce(mut w: World) {
+    w.alarm = std.num.max(w.alarm - 1, 0)
+    let i: u64 = 0
+    while i < w.reserves.len() {
+        let r = w.reserves[i]
+        let due = match r.trigger { .Row(row) => w.player.y / TILE <= row, .After(tick) => w.tick >= tick }
+        let x = tile_center(r.tx)
+        let y = tile_center(r.ty)
+        if !due || tc.math.length(x - w.player.x, y - w.player.y) < ARRIVE_BEYOND {
+            // One that has been called stays called, even if the player backs off.
+            if due { w.reserves[i].trigger = .After(0) }
+            i += 1
+            continue
+        }
+        let _ = w.reserves.swap_remove(i) ?? r
+        let f = Foe.spawn(Spawn { x, y, kind: r.kind, plated: false }, 1)
+        f.hunter = true
+        f.mood = .Investigate
+        f.known = tc.math.Vec2 { x: w.player.x, y: w.player.y }
+        f.goal = f.known
+        w.foes.push(f)
+        w.alarm = ALARM_TICKS
+        w.fx.cue(.Alarm, w.player.x, w.player.y, w.tick)
+    }
+}
+
+/// How long the warning stays up.
+priv const ALARM_TICKS: i32 = 240

@@ -1,0 +1,217 @@
+/// Searching, exits, time and reinforcements.
+namespace tc.sim
+
+/// A toolbox within reach, room to walk away, and the north gate at the top.
+priv const YARD: [str; 9] = ["##########", "#EE......#", "#........#", "#........#", "#...t....#", "#...P....#", "#........#", "#DD....TT#", "##########"]
+
+priv fn stand_on(mut w: World, tx: i32, ty: i32) {
+    w.player.x = tile_center(tx)
+    w.player.y = tile_center(ty)
+}
+
+/// One command on the bag screen.
+priv fn order(mut w: World, cmd: u32) { w.step(Input { buttons: 0, aim_x: 0, aim_y: 0, cmd }) }
+
+priv const NOWHERE: tc.meta.Spot = tc.meta.Spot { x: 0, y: 0 }
+
+/// Everything in the bags and on the ground, by worth, and how many places it takes.
+priv fn all_worth(w: World) -> i32 {
+    let n = w.rig.load.worth()
+    for p in w.rig.load.bags[tc.meta.LOOT].items { n += p.item.worth() }
+    for i in w.rig.load.dropped { n += i.worth() }
+    for l in w.loots { for p in l.bag.items { n += p.item.worth() } }
+    if w.player.armour.stands() { n += tc.meta.Item.vest(w.player.armour).worth() }
+    n
+}
+
+test "searching takes time, hides what is inside until it is done, and keeps its progress" {
+    let w = room(YARD)
+    let before = w.rig.load.worth()
+    hold(mut w, BTN_USE, 1)
+    assert w.screen && w.open == .Some(0) && !w.revealed()
+    // Nothing can be taken yet.
+    order(mut w, CMD_TAKE_ALL)
+    hold(mut w, 0, 28)
+    assert w.rig.load.worth() == before && w.loots[0].search == 50
+    hold(mut w, BTN_USE, 1)
+    assert !w.screen && w.open.is_none()
+    hold(mut w, 0, 1)
+    hold(mut w, BTN_USE, 1)
+    hold(mut w, 0, 48)
+    assert !w.revealed()
+    hold(mut w, 0, 1)
+    assert w.revealed() && !w.rig.load.bags[tc.meta.LOOT].items.is_empty()
+    order(mut w, CMD_TAKE_ALL)
+    assert w.rig.load.bags[tc.meta.LOOT].items.is_empty() && w.rig.load.worth() > before
+    // The bags open and close on their own key too.
+    hold(mut w, BTN_BAG, 1)
+    assert !w.screen
+}
+
+test "walking away closes a container, and shooting stops a grab" {
+    let w = room(YARD)
+    hold(mut w, BTN_USE, 1)
+    hold(mut w, 0, 90)
+    let inside = w.rig.load.bags[tc.meta.LOOT].items.len()
+    hold(mut w, BTN_DOWN, 30)
+    assert w.open.is_none() && w.screen && w.loots[0].bag.items.len() == inside && w.rig.load.bags[tc.meta.LOOT].w == 0
+    let g = room(YARD)
+    hold(mut g, BTN_GRAB, 10)
+    assert g.open.is_some() && !g.screen
+    hold(mut g, BTN_FIRE, 3)
+    assert g.open.is_none() && g.rig.guns[1].mag.count() < 30
+}
+
+test "the raid goes on while the bags are open, but the gun stays down" {
+    let w = room(YARD)
+    hold(mut w, BTN_BAG, 1)
+    let tick = w.tick
+    hold(mut w, BTN_FIRE | BTN_GRENADE, 30)
+    assert w.screen && w.tick == tick + 30 && w.rig.guns[1].mag.count() == 30 && w.rig.load.count(.Grenade) == 5
+    hold(mut w, BTN_LEFT, 20)
+    assert w.player.vx < 0 && w.player.vx > -WALK
+}
+
+/// The cursor at a place on the screen, in pixels, and nothing pressed.
+priv fn point(x: i32, y: i32) -> Input { Input { buttons: 0, aim_x: x * PX, aim_y: y * PX } }
+
+test "with the bags open, the cursor moves neither the camera nor the gun" {
+    let w = World.new(3)
+    w.foes.clear()
+    for _ in 0..200 { w.step(point(240, 60)) }
+    hold(mut w, BTN_BAG, 1)
+    let aim = w.aim
+    let faced = w.player.aim
+    for _ in 0..200 { w.step(point(240, 60)) }
+    let cam = w.cam
+    for _ in 0..60 { w.step(point(470, 260)) }
+    assert w.screen && w.aim == aim && w.cam == cam && w.player.aim == faced
+    // Walking still moves the view, and closing the bags gives the cursor back.
+    for _ in 0..60 { w.step(Input { buttons: BTN_UP, aim_x: 0, aim_y: 0 }) }
+    assert w.cam.y < cam.y
+    hold(mut w, BTN_BAG, 1)
+    for _ in 0..2 { w.step(point(470, 260)) }
+    assert w.aim.x == 470 * PX
+}
+
+test "a dead enemy can be searched, and gives up the armour it wore" {
+    let w = room(["#####", "#.C.#", "#.P.#", "#####"])
+    let n: i32 = 0
+    while w.kills == 0 && n < 200 {
+        w.shoot_foe(0, tc.content.Round.SevenAp.info(), AHEAD_VEC, .Legs)
+        n += 1
+    }
+    assert w.loots.len() == 1 && w.loots[0].kind is .Body
+    hold(mut w, BTN_GRAB, 60)
+    assert w.player.armour.class == 4 && w.player.armour.left == 90 && !w.loots[0].tempting()
+}
+
+test "a vest swaps with the one worn, and medicine can be used from the bags" {
+    let w = room(YARD)
+    w.rig.load.bags[tc.meta.PACK] = tc.meta.Bag.new(6, 7)
+    w.player.armour = Armour.vest().worn(50)
+    assert w.rig.load.bags[tc.meta.PACK].add(tc.meta.Item.vest(Armour.plates())).is_none()
+    hold(mut w, BTN_BAG, 1)
+    order(mut w, command_word(CMD_USE, tc.meta.PACK, 1, 1, 0, NOWHERE))
+    assert w.player.armour.class == 3 && w.rig.load.bags[tc.meta.PACK].items[0].item.armour.left == 20
+    w.player.body.heavy = 1
+    let at = NOWHERE
+    for p in w.rig.load.bags[tc.meta.CHEST].items { if p.item.thing == .Cure(.Tourniquet) { at = p.spot } }
+    order(mut w, command_word(CMD_USE, tc.meta.CHEST, at.x, at.y, 0, NOWHERE))
+    hold(mut w, 0, 70)
+    assert w.player.body.heavy == 0 && !w.rig.pouch().has(.Tourniquet)
+}
+
+test "nothing is created or lost, whatever is ordered on the bag screen" (seed: u64) {
+    let w = room(YARD)
+    let rng = std.rand.seeded(seed)
+    let before = all_worth(w)
+    let buttons: u32 = 0
+    let piles = false
+    for t in 0..4000 {
+        if t % 7 == 0 {
+            buttons = match rng.below(8) { 0 => BTN_BAG, 1 | 2 => BTN_USE, 3 => BTN_GRAB, 4 => BTN_RELOAD, 5 => rng.below(16).to_u32(), 6 => BTN_KIT, _ => 0 }
+        }
+        w.step(Input { buttons, aim_x: 0, aim_y: 0, cmd: rng.below(1_048_576).to_u32() })
+        assert all_worth(w) == before - chambered(w)
+        for l in w.loots { if l.kind is .Pile { piles = true } }
+        assert w.phase is .Playing || w.phase is .Out
+        if w.phase is .Out { return }
+    }
+    assert piles
+}
+
+/// Rounds that went from the bags into guns since the start, by worth.
+priv fn chambered(w: World) -> i32 {
+    let fresh = Rig.sampler()
+    in_guns(w.rig) - in_guns(fresh)
+}
+
+priv fn in_guns(r: Rig) -> i32 {
+    let n: i32 = 0
+    for g in r.guns {
+        if g.chamber is .Some(c) { n += tc.meta.Thing.Ammo(c).value() }
+        for x in g.mag.rounds { n += tc.meta.Thing.Ammo(x).value() }
+    }
+    n
+}
+
+test "leaving takes holding out at the exit" {
+    let w = room(YARD)
+    stand_on(mut w, 1, 1)
+    hold(mut w, 0, LEAVE_TICKS.to_u64() - 1)
+    assert w.phase is .Playing
+    stand_on(mut w, 4, 5)
+    hold(mut w, 0, 1)
+    assert w.leaving == 0
+    stand_on(mut w, 1, 1)
+    hold(mut w, 0, LEAVE_TICKS.to_u64())
+    assert w.phase is .Out
+}
+
+test "the drain floods, and the truck has to be paid" {
+    let w = room(YARD)
+    stand_on(mut w, 1, 7)
+    w.tick = DRAIN_SHUTS - 100
+    hold(mut w, 0, 300)
+    assert w.phase is .Playing && w.leaving == 0
+    stand_on(mut w, 7, 7)
+    hold(mut w, 0, 300)
+    assert w.phase is .Playing && w.leaving == 0
+    w.rig.load.keep(tc.meta.Item.of(.Good(.Papers), 1))
+    w.rig.load.keep(tc.meta.Item.of(.Good(.Wire), 1))
+    hold(mut w, 0, LEAVE_TICKS.to_u64())
+    assert w.phase is .Out && w.rig.load.goods() == 0
+}
+
+test "time runs out" {
+    let w = room(YARD)
+    w.tick = RAID_TICKS - 2
+    hold(mut w, 0, 1)
+    assert w.phase is .Playing
+    hold(mut w, 0, 1)
+    assert w.phase is .Late
+}
+
+test "reinforcements come once each, out of sight, and come looking" {
+    let w = World.new(3)
+    w.foes.clear()
+    w.loots.clear()
+    let all = w.reserves.len()
+    stand_on(mut w, 21, 60)
+    hold(mut w, 0, 1)
+    assert w.foes.len() == 2 && w.reserves.len() == all - 2 && w.alarm > 0
+    let far = w.foes[0].y - w.player.y
+    assert far > VIEW_H * PX
+    hold(mut w, 0, 400)
+    assert w.foes.len() == 2 && w.foes[0].y - w.player.y < far - 6 * TILE
+    // Called while the player stands on their spot: they wait for it to be clear.
+    let near = World.new(3)
+    near.foes.clear()
+    stand_on(mut near, 21, 12)
+    hold(mut near, 0, 1)
+    assert near.foes.len() == 2
+    stand_on(mut near, 21, 50)
+    hold(mut near, 0, 1)
+    assert near.foes.len() == 4
+}
