@@ -1,0 +1,19 @@
+namespace tc.view
+
+test "a short buffer is left alone and told the size needed" {
+    let w = tc.sim.World.new(3)
+    let small: Vec<u8> = Vec.filled<u8>(20, 9)
+    assert frame(w, mut small) == frame_size(w)
+    for b in small { assert b == 9 }
+}
+
+test "the frame holds the crowd, then the player" {
+    let w = tc.sim.World.new(3)
+    let out: Vec<u8> = Vec.filled<u8>(frame_size(w), 0)
+    assert frame(w, mut out) == out.len()
+    assert std.bytes.load_u32_le(out, 0) == FRAME_VERSION
+    assert std.bytes.load_u32_le(out, 4) == 501
+    let last = out.len() - SPRITE_BYTES
+    assert std.bytes.load_u32_le(out, last) == 0
+    assert std.bytes.load_u32_le(out, last + 4).to_i32() == w.player.x
+}

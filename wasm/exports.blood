@@ -1,0 +1,59 @@
+/// The browser's view of the game. State lives in a `std.hot` box behind an opaque handle.
+/// `tc_view`, `tc_command`, `tc_save`, `tc_atlas` and `tc_sfx` arrive with the milestones that use them.
+namespace tc.wasm
+
+priv const DEFAULT_SEED: u64 = 1
+
+/// Opens a world. In M0, `save` is empty or an 8-byte little-endian seed.
+@export("tc_open")
+pub fn tc_open(save: [u8]) -> u64 {
+    let seed = if save.len() >= 8 { std.bytes.load_u64_le(save, 0) } else { DEFAULT_SEED }
+    std.hot.box_new<tc.sim.World>(tc.sim.World.new(seed))
+}
+
+/// Steps one tick from a 12-byte input. Returns 1, or 0 for a bad handle or a short input.
+@export("tc_step")
+pub fn tc_step(h: u64, input: [u8]) -> u32 {
+    if input.len() < tc.sim.INPUT_BYTES { return 0 }
+    let i = tc.sim.Input.read(input, 0)
+    let .Some(w) = std.hot.try_box_take<tc.sim.World>(h) else { return 0 }
+    w.step(i)
+    let _ = std.hot.try_box_put<tc.sim.World>(h, move w)
+    1
+}
+
+/// Writes the draw list. Returns the size needed (nothing is written if `out` is smaller), or 0
+/// for a bad handle.
+@export("tc_frame")
+pub fn tc_frame(h: u64, mut out: [u8]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<tc.sim.World>(h) else { return 0 }
+    let n = tc.view.frame(w, mut out)
+    let _ = std.hot.try_box_put<tc.sim.World>(h, move w)
+    n.to_u32()
+}
+
+@export("tc_hash")
+pub fn tc_hash(h: u64) -> u64 {
+    let .Some(w) = std.hot.try_box_take<tc.sim.World>(h) else { return 0 }
+    let x = w.hash()
+    let _ = std.hot.try_box_put<tc.sim.World>(h, move w)
+    x
+}
+
+@export("tc_close")
+pub fn tc_close(h: u64) -> u32 { if std.hot.try_box_drop<tc.sim.World>(h) { 1 } else { 0 } }
+
+/// Keeps the exports alive: a cdylib contains only what its root function reaches.
+@export("tc_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x5443_4d30 {
+        let bytes: [u8; 16] = [0u8; 16]
+        let out: [u8; 16] = [0u8; 16]
+        let h = tc_open(bytes)
+        let _ = tc_step(h, bytes)
+        let _ = tc_frame(h, mut out)
+        let _ = tc_hash(h)
+        let _ = tc_close(h)
+    }
+    0x5443_4d30
+}

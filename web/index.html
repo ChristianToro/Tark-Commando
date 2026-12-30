@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tark Commando</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #0c0e0d; overflow: hidden; }
+  body { display: grid; place-items: center; }
+  canvas { image-rendering: pixelated; cursor: none; }
+  #stats { position: fixed; left: 8px; top: 8px; margin: 0; font: 12px monospace; color: #9aa893; }
+  #crash { position: fixed; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem;
+           background: #1a0f0fee; color: #e8c9c0; font: 14px monospace; white-space: pre-wrap; }
+  #crash[hidden] { display: none; }
+</style>
+</head>
+<body>
+<canvas id="screen" width="480" height="270" tabindex="0"></canvas>
+<pre id="stats"></pre>
+<pre id="crash" hidden></pre>
+<script type="module" src="main.js"></script>
+</body>
+</html>

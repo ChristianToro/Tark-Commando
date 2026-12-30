@@ -1,0 +1,37 @@
+/// World -> packed draw list, all little-endian 32-bit words.
+///
+/// Header (4 words): format version, sprite count, aim x, aim y.
+/// Sprite (4 words): kind, x, y, flags. Coordinates are screen positions in 1/256 px.
+namespace tc.view
+
+pub const FRAME_VERSION: u32 = 1
+pub const HEADER_BYTES: u64 = 16
+pub const SPRITE_BYTES: u64 = 16
+
+pub fn frame_size(w: tc.sim.World) -> u64 { HEADER_BYTES + (w.crowd.len() + 1) * SPRITE_BYTES }
+
+priv fn put_sprite(mut out: [u8], at: u64, b: tc.sim.Body) {
+    std.bytes.store_u32_le_slice(mut out, at, b.kind)
+    std.bytes.store_u32_le_slice(mut out, at + 4, b.x.to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + 8, b.y.to_u32())
+    std.bytes.store_u32_le_slice(mut out, at + 12, 0)
+}
+
+/// Writes the frame and returns its size. If `out` is too small, writes nothing and returns the
+/// size needed, so the caller can grow its buffer and retry.
+pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
+    let need = frame_size(w)
+    if out.len() < need { return need }
+    std.bytes.store_u32_le_slice(mut out, 0, FRAME_VERSION)
+    std.bytes.store_u32_le_slice(mut out, 4, (w.crowd.len() + 1).to_u32())
+    std.bytes.store_u32_le_slice(mut out, 8, w.aim_x.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 12, w.aim_y.to_u32())
+    let at: u64 = HEADER_BYTES
+    for b in w.crowd {
+        put_sprite(mut out, at, b)
+        at += SPRITE_BYTES
+    }
+    // The player is drawn last, on top.
+    put_sprite(mut out, at, w.player)
+    need
+}
