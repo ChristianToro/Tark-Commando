@@ -6,9 +6,9 @@ export const H = {
   SPRITES: 1, LINES: 2, CUES: 3, CAM_X: 4, CAM_Y: 5, AIM_X: 6, AIM_Y: 7, PHASE: 8, PHASE_TICKS: 9,
   HP: 10, MAGAZINE: 11, GRENADES: 12, KILLS: 13, HURT: 14, SPREAD: 15,
   GUN: 16, MODE: 17, ROUND: 18, ACTION: 19, PROGRESS: 20, JAMMED: 21, SPARES: 22, LOOSE: 23,
-  ARMOUR: 24, ARMOUR_LEFT: 25, CONDITION: 26, KIT: 27, SIGHTS: 28, PREFER: 29,
+  ARMOUR: 24, ARMOUR_LEFT: 25, CONDITION: 26, MODS: 27, SIGHTS: 28, PREFER: 29,
   ZONES: 30, LIGHT: 35, HEAVY: 36, BROKEN: 37, RELIEF: 38, MEDS: 39, TREAT: 44, PAIN: 45,
-  SCREEN: 46, GOODS: 47, TIME: 48, NEAR: 49, EXIT: 50, EXIT_OPEN: 51, LEAVING: 52, ALARM: 53, FARE: 54,
+  SCREEN: 46, GOODS: 47, TIME: 48, NEAR: 49, EXIT: 50, EXIT_OPEN: 51, LEAVING: 52, ALARM: 53, FARE: 54, MARKING: 55,
 };
 const ONE = 256;
 // Head, thorax, stomach, arms, legs: x, y, width, height of each part.
@@ -77,7 +77,8 @@ export class Renderer {
     }
     this.body(words);
     if (words[H.PHASE] === 0 && !words[H.SCREEN]) this.crosshair(words);
-    if (words[H.LEAVING] > 0) this.leaving(words[H.LEAVING] / 1024);
+    const wait = words[H.LEAVING] || words[H.MARKING];
+    if (wait > 0) this.leaving(wait / 1024);
   }
 
   // A small figure, bottom left: each zone goes from green to red, and black when gone. A red edge is
@@ -103,7 +104,7 @@ export class Renderer {
     });
   }
 
-  // Fills up while holding out at an exit.
+  // Fills up while holding out at an exit or marking a place.
   leaving(part) {
     const { ctx } = this;
     const x = this.canvas.width / 2 - 50;

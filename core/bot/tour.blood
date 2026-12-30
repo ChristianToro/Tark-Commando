@@ -1,0 +1,74 @@
+/// A scripted campaign: the bot trades and takes on quests between raids, using only the orders a
+/// person has.
+namespace tc.bot
+
+/// Plays the raid going on to its end or `limit` ticks, recording every input. The raid stays up.
+pub fn play_raid(mut s: tc.meta.Session, limit: u64, mut log: std.bytes.Bytes) {
+    if s.raid.is_empty() { return }
+    let bot = Bot.new(s.raid[0].grid, true)
+    bot.gun = 1
+    bot.take_errands(s.raid[0])
+    while s.raid[0].phase is .Playing && s.raid[0].tick < limit {
+        let i = bot.input(s.raid[0])
+        i.write(mut log)
+        let _ = s.step(i)
+    }
+}
+
+/// Clicks the report away.
+pub fn leave(mut s: tc.meta.Session) {
+    let n: u64 = 0
+    while !s.raid.is_empty() && n < 200 {
+        let _ = s.step(tc.sim.Input { buttons: if n % 2 == 0 { tc.sim.BTN_RESTART } else { 0 } })
+        n += 1
+    }
+}
+
+priv fn go(mut s: tc.meta.Session, op: i32, to: i32) -> bool { s.order(tc.meta.Order { op, to }) is .Done }
+
+/// Sells what is only worth money, keeps the rest, and gets ready to go again.
+pub fn prepare(mut s: tc.meta.Session) {
+    for q in tc.content.quests() { let _ = go(mut s, tc.meta.OP_HAND_IN, q.id) }
+    for q in tc.content.quests() { let _ = go(mut s, tc.meta.OP_ACCEPT, q.id) }
+    for bag in [tc.meta.CHEST, tc.meta.PACK, tc.meta.STASH] {
+        let i: u64 = 0
+        while i < s.campaign.load.bags[bag].items.len() {
+            let thing = s.campaign.load.bags[bag].items[i].item.thing
+            let at = s.campaign.load.bags[bag].items[i].spot
+            let spare = match thing { .Good(_) => true, .Part(_) | .Vest(_) => bag != tc.meta.STASH, .Gun(_) => !s.campaign.guns.is_empty() && !(thing == .Gun(.Smg)), _ => false }
+            let buyer: i32 = if thing is .Good(_) { 2 } else { 1 }
+            let sold = spare && s.order(tc.meta.Order { op: tc.meta.OP_SELL, from: bag.to_i32(), x: at.x, y: at.y, to: buyer }) is .Done
+            if !sold { i += 1 }
+        }
+    }
+    // Something to shoot with, something to wear, and something in case it goes wrong.
+    if s.campaign.guns.is_empty() && !equip(mut s, .Gun(.Smg)) && go(mut s, tc.meta.OP_BUY, offer(.Gun(.Smg))) { let _ = equip(mut s, .Gun(.Smg)) }
+    if s.campaign.armour.left * 2 < s.campaign.armour.full && !equip(mut s, .Vest(2)) && go(mut s, tc.meta.OP_BUY, offer(.Vest(2))) { let _ = equip(mut s, .Vest(2)) }
+    let wants: [(tc.meta.Thing, i32); 4] = [(.Mag(.Smg), 4), (.Cure(.Bandage), 2), (.Cure(.Medkit), 1), (.Grenade, 2)]
+    for want in wants {
+        for _ in 0..want.1 {
+            if s.campaign.load.count(want.0) >= want.1 { break }
+            if !fetch(mut s, want.0) && go(mut s, tc.meta.OP_BUY, offer(want.0)) { let _ = fetch(mut s, want.0) }
+        }
+    }
+    let _ = go(mut s, tc.meta.OP_REFILL, 0)
+}
+
+/// The first offer of a thing.
+priv fn offer(t: tc.meta.Thing) -> i32 {
+    for i in 0..tc.content.OFFERS.len() { if tc.content.OFFERS[i].thing == t { return i.to_i32() } }
+    -1
+}
+
+/// Gives an order about the first of a thing in the stash.
+priv fn stashed(mut s: tc.meta.Session, t: tc.meta.Thing, op: i32) -> bool {
+    for i in 0..s.campaign.load.bags[tc.meta.STASH].items.len() {
+        if s.campaign.load.bags[tc.meta.STASH].items[i].item.thing != t { continue }
+        let at = s.campaign.load.bags[tc.meta.STASH].items[i].spot
+        return s.order(tc.meta.Order { op, from: tc.meta.STASH.to_i32(), x: at.x, y: at.y }) is .Done
+    }
+    false
+}
+
+priv fn equip(mut s: tc.meta.Session, t: tc.meta.Thing) -> bool { stashed(mut s, t, tc.meta.OP_EQUIP) }
+priv fn fetch(mut s: tc.meta.Session, t: tc.meta.Thing) -> bool { stashed(mut s, t, tc.meta.OP_SEND) }

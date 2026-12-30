@@ -53,6 +53,8 @@ for (const seed of [1, 3]) test(`memory is flat over many raids, seed ${seed}`, 
       if (at % (INPUT_BYTES * 50) === 0) game.panel();
     }
   };
+  // The allocator takes a few hundred reopenings to settle. After that nothing may grow.
+  for (let n = 0; n < 1000; n++) game.open(BigInt(seed));
   raid();
   raid();
   const before = game.memoryBytes;
@@ -118,7 +120,7 @@ test('guns: aim, switch, fire modes, magazine check, attachments and ammo', asyn
   await page.keyboard.press('KeyT');
   await expect(gun).toContainText('Magazine full');
   await page.keyboard.press('KeyX');
-  await expect(gun).toContainText('assault kit');
+  await expect(gun).toContainText('red dot');
   await page.keyboard.press('KeyV');
   await expect(gun).toContainText('reloading');
   await expect(page.locator('#crash')).toBeHidden();

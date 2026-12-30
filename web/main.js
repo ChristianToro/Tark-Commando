@@ -2,23 +2,34 @@ import { Audio } from './audio.js';
 import { Bags } from './bags.js';
 import { Game } from './game.js';
 import { Hud } from './hud.js';
+import { Bunker, OP } from './bunker.js';
 import { BAG, Input } from './input.js';
 import { H, Renderer } from './render.js';
+import * as saves from './save.js';
 
 const TICK_MS = 1000 / 60;
 const MAX_CATCH_UP = 5;
 
 const canvas = document.getElementById('screen');
 const stats = document.getElementById('stats');
+// `?practice` is a raid with every gun and nothing at stake. It never touches the campaign.
+const practice = new URLSearchParams(location.search).has('practice');
 
 function crash(error) {
+  if (!practice) saves.markCrashed();
   const el = document.getElementById('crash');
   el.textContent = `The game crashed.\n\n${error?.stack ?? error}`;
   el.hidden = false;
   console.error(error);
 }
 
+const newSeed = () => `new ${crypto.getRandomValues(new BigUint64Array(1))[0]}`;
+
 async function boot() {
+  if (!practice && !await saves.claim()) {
+    document.getElementById('taken').hidden = false;
+    return;
+  }
   const response = await fetch('game.wasm');
   if (!response.ok) throw new Error(`game.wasm: HTTP ${response.status}`);
   const game = await Game.load(await response.arrayBuffer());
@@ -28,6 +39,58 @@ async function boot() {
   const hud = new Hud(document, game.names());
   const bags = new Bags(document, (cmd) => input.order(cmd));
   const pause = document.getElementById('pause');
+  const names = game.names();
+  let inBunker = false;
+
+  const keep = () => { if (!practice) saves.write(game.save()); };
+
+  function enterBunker() {
+    inBunker = true;
+    input.on = false;
+    input.forget();
+    hud.report = null;
+    bags.draw(null);
+    bunker.show(game.panel());
+  }
+
+  function enterRaid() {
+    inBunker = false;
+    input.on = true;
+    input.forget();
+    bunker.show(null);
+  }
+
+  function open(text) {
+    if (!game.load(text)) return false;
+    keep();
+    enterBunker();
+    return true;
+  }
+
+  const picker = document.getElementById('picker');
+  picker.addEventListener('change', async () => {
+    const text = await picker.files[0]?.text();
+    picker.value = '';
+    if (text === undefined) return;
+    bunker.say = open(text) ? 'Loaded.' : 'That file is not a save this version can read. Nothing was changed.';
+    bunker.draw();
+  });
+
+  // Everything done in the bunker is saved at once. Setting off is saved too, so that leaving mid-raid
+  // counts.
+  const bunker = new Bunker(document, (op, at) => {
+    const verdict = game.order(op, at);
+    if (verdict !== 1) return names.verdicts[verdict];
+    keep();
+    if (op === OP.deploy) enterRaid(); else bunker.view = game.panel();
+    return '';
+  }, {
+    save: () => saves.download(game.save()),
+    load: () => picker.click(),
+    restart: () => { if (confirm('Start a new campaign? This one will be gone unless you save it to a file first.')) open(newSeed()); },
+  });
+  hud.campaign = !practice;
+
   let last = performance.now();
   let owed = 0;
   let frames = 0;
@@ -35,7 +98,7 @@ async function boot() {
   let since = last;
 
   // Tests set `hold` to draw their own frames.
-  const shell = { game, renderer, audio, hud, bags, paint, setPaused, paused: false, hold: false };
+  const shell = { game, renderer, audio, hud, bags, bunker, paint, setPaused, step, paused: false, hold: false };
 
   // Draws the current state of a game. A panel overwrites the frame, so it is read last.
   function paint(from) {
@@ -47,15 +110,22 @@ async function boot() {
     const open = words[H.SCREEN] === 1;
     if (phase !== 0 && !hud.report) {
       hud.report = from.panel();
+      // The campaign has taken in the result already.
+      if (from === game) keep();
       hud.draw(from.frame());
     }
     bags.draw(open ? from.panel() : null);
     return phase;
   }
 
+  // One tick. Once the player has seen the report, there is no raid left and the bunker comes up.
+  function step(buttons, aimX, aimY, cmd) {
+    if (!inBunker && !game.step(buttons, aimX, aimY, cmd)) enterBunker();
+  }
+
   // The raid stands still. Time spent paused is never made up.
   function setPaused(on) {
-    if (shell.paused === on || (on && hud.report)) return;
+    if (shell.paused === on || (on && (hud.report || inBunker))) return;
     shell.paused = on;
     pause.hidden = !on;
     input.forget();
@@ -75,10 +145,10 @@ async function boot() {
       last = now;
       const start = performance.now();
       while (owed >= TICK_MS) {
-        if (!shell.paused) game.step(input.take(), input.aimX, input.aimY, input.takeOrder());
+        if (!shell.paused) step(input.take(), input.aimX, input.aimY, input.takeOrder());
         owed -= TICK_MS;
       }
-      paint(game);
+      if (!inBunker) paint(game);
       busy += performance.now() - start;
       frames += 1;
       if (now - since >= 500) {
@@ -90,6 +160,18 @@ async function boot() {
       requestAnimationFrame(tick);
     } catch (error) {
       crash(error);
+    }
+  }
+  if (!practice) {
+    const saved = saves.read();
+    if (!saved || !open(saved)) {
+      // Something unreadable is kept to one side rather than written over.
+      if (saved) saves.setAside(saved);
+      open(newSeed());
+      if (saved) {
+        bunker.say = 'The saved campaign could not be read, so this is a new one. The old one was kept: see the README.';
+        bunker.draw();
+      }
     }
   }
   requestAnimationFrame(tick);

@@ -15,6 +15,8 @@ const MOUSE = { 0: FIRE, 1: GRENADE, 2: AIM };
 
 export class Input {
   constructor(canvas) {
+    // Off in the bunker, where keys and clicks belong to the page.
+    this.on = true;
     this.held = new Map();
     this.tapped = 0;
     this.orders = [];
@@ -25,13 +27,13 @@ export class Input {
       this.tapped |= bit;
     };
     addEventListener('keydown', (e) => {
-      if (!(e.code in KEYS) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!this.on || !(e.code in KEYS) || e.ctrlKey || e.metaKey || e.altKey) return;
       e.preventDefault();
       if (!e.repeat) press(e.code, KEYS[e.code]);
     });
     addEventListener('keyup', (e) => this.held.delete(e.code));
     addEventListener('mousedown', (e) => {
-      if (!(e.button in MOUSE)) return;
+      if (!this.on || !(e.button in MOUSE)) return;
       e.preventDefault();
       press(`mouse${e.button}`, MOUSE[e.button]);
     });

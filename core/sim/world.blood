@@ -188,12 +188,30 @@ pub struct World {
     pub alarm: i32
     /// What was carried in, in worth.
     pub brought: i32
+    /// What the player's quests want done here.
+    pub jobs: Vec<Job>
+    /// Ticks spent marking a place.
+    pub marking: i32
+    /// Part of a campaign: it is played once, and then `over` says the player has seen the end of it.
+    pub once: bool
+    pub over: bool
     pub nav: Nav
     /// Sparks, smoke, sound cues. Never read by the rules, so it is left out of the hash.
     pub fx: Fx
 }
 
-pub fn World.new(seed: u64) -> World {
+/// The practice raid: every gun, nothing at stake, and it starts again when it ends.
+pub fn World.new(seed: u64) -> World { World.build(seed, Rig.sampler(), Armour {}, []) }
+
+/// A raid in a campaign.
+pub fn World.raid(seed: u64, move rig: Rig, armour: Armour, move jobs: Vec<Job>) -> World {
+    let w = World.build(seed, rig, armour, jobs)
+    w.once = true
+    w.place_relics()
+    w
+}
+
+priv fn World.build(seed: u64, move rig: Rig, armour: Armour, move jobs: Vec<Job>) -> World {
     let level = Level.parse(tc.content.FREIGHT_YARD)
     let rng = std.rand.seeded(seed)
     let foes: Vec<Foe> = Vec.with_capacity<Foe>(level.foes.len())
@@ -203,8 +221,6 @@ pub fn World.new(seed: u64) -> World {
     let luck = std.rand.seeded(seed ^ 0x1007)
     for c in level.caches { loots.push(Loot.cache(c, mut luck)) }
     let start = level.player
-    let rig = Rig.sampler()
-    let brought = rig.load.worth()
     let w = World {
         seed
         tick: 0
@@ -217,7 +233,7 @@ pub fn World.new(seed: u64) -> World {
         aim: tc.math.Vec2 { x: VIEW_W * PX / 2, y: VIEW_H * PX / 4 }
         nav: Nav.new(level.grid.tiles.len())
         grid: level.grid
-        player: Player { x: start.x, y: start.y, body: Body.player(), aim: tc.math.Vec2 { x: 0, y: -tc.math.UNIT } }
+        player: Player { x: start.x, y: start.y, body: Body.player(), armour, aim: tc.math.Vec2 { x: 0, y: -tc.math.UNIT } }
         rig
         foes
         bullets: Vec.with_capacity<Bullet>(64)
@@ -229,11 +245,24 @@ pub fn World.new(seed: u64) -> World {
         leaving: 0
         reserves: [r for r in tc.content.FREIGHT_YARD_RESERVES]
         alarm: 0
-        brought
+        brought: 0
+        jobs
+        marking: 0
+        once: false
+        over: false
         fx: Fx.new(seed)
     }
+    w.brought = w.worth()
     w.cam = w.camera_goal()
     w
+}
+
+/// Everything the player has on them, in worth.
+pub fn World.worth(w: World) -> i32 {
+    let n = w.rig.load.worth()
+    for g in w.rig.guns { n += tc.meta.gun_worth(g) }
+    if w.player.armour.stands() { n += tc.meta.Item.vest(w.player.armour).worth() }
+    n
 }
 
 /// A stress test: `n` alerted enemies of every kind around a player who can't be killed.
@@ -309,7 +338,7 @@ pub fn World.step(mut w: World, input: Input) {
         w.phase_ticks += 1
         w.player.hurt = std.num.max(w.player.hurt - 1, 0)
         if w.phase_ticks > RESTART_AFTER && pressed & (BTN_RESTART | BTN_FIRE) != 0 {
-            w.restart()
+            if w.once { w.over = true } else { w.restart() }
             return
         }
     } else {
@@ -373,6 +402,7 @@ priv fn World.step_player(mut w: World, held: u32, fresh: u32, cmd: u32) {
     w.handling_sounds(tell)
     if throwing { w.throw_grenade(std.num.min(tc.math.length(aim_dx, aim_dy), THROW_RANGE)) }
     w.settle()
+    w.visit()
     w.try_leaving()
 }
 
@@ -656,7 +686,7 @@ pub fn World.hash(w: World) -> u64 {
     for v in [w.cam, w.aim, w.player.aim] { h = hash_vec(h, v) }
     h = w.rig.hash(h)
     let p = w.player
-    for v in [p.x, p.y, p.vx, p.vy, p.use_timer, p.hurt, p.walked, p.armour.class, p.armour.left, p.throw_wait, w.leaving, w.alarm, w.brought] {
+    for v in [p.x, p.y, p.vx, p.vy, p.use_timer, p.hurt, p.walked, p.armour.class, p.armour.left, p.throw_wait, w.leaving, w.alarm, w.brought, w.marking] {
         h = tc.math.mix_i32(h, v)
     }
     h = p.body.hash(h)
@@ -689,6 +719,7 @@ pub fn World.hash(w: World) -> u64 {
     }
     h = tc.math.mix(h, match w.open { .Some(i) => i + 1, .None => 0 })
     h = tc.math.mix(h, (if w.grab { 1 } else { 0 }) + (if w.screen { 2 } else { 0 }))
+    for j in w.jobs { h = tc.math.mix_i32(tc.math.mix_i32(h, j.quest), j.have) }
     h = tc.math.mix(h, w.reserves.len())
     for r in w.reserves {
         let due: u64 = match r.trigger { .Row(row) => row.to_u64() * 2 + 1, .After(tick) => tick * 2 }

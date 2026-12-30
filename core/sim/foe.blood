@@ -49,6 +49,7 @@ pub fn World.hurt_foe(mut w: World, i: u64, zone: Zone, amount: i32, push: tc.ma
         s.mood = .Dead
         s.face = tc.math.Vec2 { x: -push.x, y: -push.y }
         w.kills += 1
+        w.count_kill(s.kind)
         w.fx.cue(.Kill, s.x, s.y, w.tick)
         w.foes[i] = s
         w.leave_body(s)

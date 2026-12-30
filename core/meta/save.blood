@@ -1,0 +1,232 @@
+/// The save file: JSON, with every kind of thing as a number that never changes. A file that breaks any
+/// rule of the game is refused whole, so nothing past this point has to wonder about it.
+namespace tc.meta
+
+/// Goes up when old files need changing on the way in. Fields may be added with a default without that.
+pub const SAVE_VERSION: u64 = 1
+
+@derive(std.Json)
+priv struct SavedGun {
+    kind: i32
+    mods: Vec<i32> = []
+    mode: i32 = 0
+    /// The chambered round, or -1.
+    chamber: i32 = -1
+    rounds: Vec<i32> = []
+    capacity: i32
+    condition: i32
+    prefer: i32 = -1
+    jammed: bool = false
+}
+
+@derive(std.Json)
+priv struct SavedItem {
+    id: i32
+    x: i32
+    y: i32
+    turned: bool = false
+    count: i32 = 1
+    rounds: Vec<i32> = []
+    capacity: i32 = 0
+    /// What is left of a vest.
+    left: i32 = 0
+    gun: Option<SavedGun>
+}
+
+@derive(std.Json)
+priv struct SavedQuest {
+    id: i32
+    done: bool = false
+    have: Vec<i32>
+}
+
+@derive(std.Json)
+priv struct SaveFile {
+    game: str
+    version: u64
+    /// Text, because JavaScript would round it.
+    seed: str
+    raids: i32
+    money: i32
+    chest: Vec<SavedItem>
+    pack: Vec<SavedItem>
+    stash: Vec<SavedItem>
+    guns: Vec<SavedGun>
+    /// Class and what is left of the armour worn.
+    armour: i32 = 0
+    left: i32 = 0
+    quests: Vec<SavedQuest>
+    in_raid: bool = false
+    /// Set by the shell's crash handler, and by nothing else.
+    crashed: bool = false
+}
+
+priv const GAME: str = "tark-commando"
+
+priv fn round_no(r: Option<tc.content.Round>) -> i32 { match r { .Some(x) => x.id(), .None => -1 } }
+
+priv fn save_gun(g: tc.sim.Gun) -> SavedGun {
+    let mods: Vec<i32> = []
+    for s in tc.content.SLOTS { if g.mods.get(s) is .Some(m) { mods.push(m.id()) } }
+    SavedGun {
+        kind: g.kind.id(), mods, mode: tc.sim.mode_id(g.mode), chamber: round_no(g.chamber), rounds: [r.id() for r in g.mag.rounds],
+        capacity: g.mag.capacity, condition: g.condition, prefer: round_no(g.prefer), jammed: g.jammed,
+    }
+}
+
+priv fn save_bag(b: Bag) -> Vec<SavedItem> {
+    let all: Vec<SavedItem> = []
+    for p in b.items {
+        all.push(SavedItem {
+            id: p.item.thing.id(), x: p.spot.x, y: p.spot.y, turned: p.spot.turned, count: p.item.count, rounds: [r.id() for r in p.item.rounds],
+            capacity: p.item.capacity, left: p.item.armour.left, gun: match p.item.gun { .Some(g) => .Some(save_gun(g)), .None => .None },
+        })
+    }
+    all
+}
+
+pub fn Campaign.save(c: Campaign) -> str {
+    let quests: Vec<SavedQuest> = []
+    for q in c.quests { quests.push(SavedQuest { id: q.id, done: q.done, have: q.have.clone() }) }
+    let guns: Vec<SavedGun> = []
+    for g in c.guns { guns.push(save_gun(g)) }
+    std.json.encode(SaveFile {
+        game: GAME.clone(), version: SAVE_VERSION, seed: "${c.seed}", raids: c.raids, money: c.money, chest: save_bag(c.load.bags[CHEST]),
+        pack: save_bag(c.load.bags[PACK]), stash: save_bag(c.load.bags[STASH]), guns, armour: c.armour.class, left: c.armour.left, quests, in_raid: c.in_raid,
+    })
+}
+
+priv fn load_round(id: i32) -> Option<tc.content.Round> {
+    for r in tc.content.ROUNDS { if r.id() == id { return .Some(r) } }
+    .None
+}
+
+/// Rounds that all fit this gun and don't overfill it.
+priv fn load_rounds(ids: Vec<i32>, k: tc.content.GunKind, capacity: i32) -> Option<Vec<tc.content.Round>> {
+    if ids.len().to_i32() > capacity { return .None }
+    let all: Vec<tc.content.Round> = []
+    for id in ids {
+        let .Some(r) = load_round(id) else { return .None }
+        if r.info().calibre != k.info().calibre { return .None }
+        all.push(r)
+    }
+    .Some(all)
+}
+
+/// The largest magazine there is for a gun.
+priv fn capacity_max(k: tc.content.GunKind) -> i32 {
+    let a = tc.content.Mods {}
+    let _ = a.attach(.Extended, k)
+    k.stats(a).capacity
+}
+
+priv fn load_gun(s: SavedGun) -> Option<tc.sim.Gun> {
+    if s.condition < 0 || s.condition > tc.sim.CONDITION_MAX { return .None }
+    for k in tc.content.GUNS {
+        if k.id() != s.kind { continue }
+        let g = tc.sim.Gun.new(k, k.scrap(), s.condition)
+        let mods = tc.content.Mods {}
+        for id in s.mods {
+            let known = false
+            for m in tc.content.MODS { if m.id() == id && mods.get(m.slot()).is_none() && mods.attach(m, k) { known = true } }
+            if !known { return .None }
+        }
+        let spilled: Vec<tc.content.Round> = []
+        g.fit(mods, mut spilled)
+        // A magazine picked up in a raid can be another size than the gun's own.
+        if s.capacity < 1 || s.capacity > capacity_max(k) { return .None }
+        let .Some(rounds) = load_rounds(s.rounds, k, s.capacity) else { return .None }
+        g.mag.rounds = rounds
+        g.mag.capacity = s.capacity
+        g.chamber = load_round(s.chamber)
+        g.prefer = load_round(s.prefer)
+        for r in [g.chamber, g.prefer] { if r is .Some(x) && x.info().calibre != k.info().calibre { return .None } }
+        g.jammed = s.jammed && g.chamber.is_none()
+        for m in k.modes() { if tc.sim.mode_id(m) == s.mode { g.mode = m } }
+        return .Some(g)
+    }
+    .None
+}
+
+priv fn load_armour(class: i32, left: i32) -> Option<tc.sim.Armour> {
+    if class == 0 { return .Some(tc.sim.Armour {}) }
+    if class < 2 || class > 4 { return .None }
+    let a = tc.sim.Armour.of(class)
+    if left < 0 || left > a.full { return .None }
+    a.left = left
+    .Some(a)
+}
+
+priv fn load_item(s: SavedItem) -> Option<Item> {
+    let .Some(thing) = thing_of(s.id) else { return .None }
+    if s.count < 1 || s.count > thing.stack() { return .None }
+    let i = Item.of(thing, s.count)
+    match thing {
+        .Mag(k) => {
+            if s.capacity < 1 || s.capacity > capacity_max(k) { return .None }
+            let .Some(rounds) = load_rounds(s.rounds, k, s.capacity) else { return .None }
+            i.capacity = s.capacity
+            i.rounds = rounds
+        }
+        .Vest(class) => {
+            let .Some(a) = load_armour(class, s.left) else { return .None }
+            i.armour = a
+        }
+        .Gun(k) => {
+            let .Some(saved) = s.gun else { return .None }
+            let .Some(g) = load_gun(saved) else { return .None }
+            if g.kind != k { return .None }
+            i.gun = .Some(g)
+        }
+        _ => (),
+    }
+    .Some(i)
+}
+
+/// Fills a bag. False if anything is unknown, or lies where it can't.
+priv fn load_bag(mut b: Bag, items: Vec<SavedItem>) -> bool {
+    for s in items {
+        let .Some(i) = load_item(s) else { return false }
+        let spot = Spot { x: s.x, y: s.y, turned: s.turned }
+        // Bounded first, so adding a size to it can't overflow.
+        if s.x < 0 || s.y < 0 || s.x >= b.w || s.y >= b.h || !b.free(i.thing, spot, .None) { return false }
+        b.items.push(Placed { item: i, spot })
+    }
+    true
+}
+
+priv fn load_quests(mut c: Campaign, saved: Vec<SavedQuest>) -> bool {
+    let known = tc.content.quests()
+    for s in saved {
+        let found = false
+        for q in known { if q.id == s.id && q.goals.len() == s.have.len() { found = true } }
+        if !found || c.taken(s.id).is_some() { return false }
+        for n in s.have { if n < 0 || n > 1_000_000 { return false } }
+        c.quests.push(Progress { id: s.id, done: s.done, have: s.have.clone() })
+    }
+    true
+}
+
+/// Reads a save and settles any raid it was left in. None if it isn't one, or is damaged, or comes from
+/// a newer version.
+pub fn Campaign.load(text: str) -> Option<Campaign> {
+    let .Some(s) = (try std.json.decode<SaveFile>(text)).ok() else { return .None }
+    if s.game != GAME || s.version != SAVE_VERSION || s.money < 0 || s.money > MONEY_MAX || s.raids < 0 || s.raids > MONEY_MAX { return .None }
+    let .Some(seed) = (try std.num.parse_u64(s.seed)).ok() else { return .None }
+    let c = Campaign.empty(seed)
+    c.raids = s.raids
+    c.money = s.money
+    if !load_bag(mut c.load.bags[CHEST], s.chest) || !load_bag(mut c.load.bags[PACK], s.pack) || !load_bag(mut c.load.bags[STASH], s.stash) { return .None }
+    for g in s.guns {
+        let .Some(gun) = load_gun(g) else { return .None }
+        let (_, swap) = tc.sim.place_for(c.guns, 0, gun.kind)
+        if swap { return .None }
+        c.guns.push(gun)
+    }
+    let .Some(a) = load_armour(s.armour, s.left) else { return .None }
+    c.armour = a
+    if !load_quests(mut c, s.quests) { return .None }
+    c.in_raid = s.in_raid
+    c.resume(s.crashed)
+    .Some(c)
+}

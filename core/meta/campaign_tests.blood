@@ -1,0 +1,269 @@
+namespace tc.meta
+
+priv fn everything_owned(c: Campaign) -> i32 {
+    let n: i32 = 0
+    for b in c.load.bags { for p in b.items { n += p.item.worth() } }
+    for g in c.guns { n += gun_worth(g) }
+    n + Item.vest(c.armour).worth()
+}
+
+/// Money and goods together, at the best price anyone pays. Only quests and raids may raise it.
+priv fn fortune(c: Campaign) -> i64 { c.money.to_i64() * 100 + everything_owned(c).to_i64() * tc.content.PAYS.to_i64() }
+
+priv fn buy(mut c: Campaign, t: Thing) -> Verdict {
+    for i in 0..tc.content.OFFERS.len() { if tc.content.OFFERS[i].thing == t { return c.order(Order { op: OP_BUY, to: i.to_i32() }) } }
+    .Nothing
+}
+
+/// The first of a thing in the stash, as the start of an order.
+priv fn at(c: Campaign, t: Thing, op: i32) -> Order {
+    for p in c.load.bags[STASH].items { if p.item.thing == t { return Order { op, from: STASH.to_i32(), x: p.spot.x, y: p.spot.y } } }
+    Order { op: 0 }
+}
+
+priv fn relics(w: tc.sim.World) -> u64 {
+    let n: u64 = 0
+    for l in w.loots { if l.kind is .Parcel { n += 1 } }
+    n
+}
+
+/// Takes on a quest and starts a raid with nobody in it.
+priv fn begin(mut c: Campaign, ids: [i32]) -> tc.sim.World {
+    for id in ids { assert c.order(Order { op: OP_ACCEPT, to: id }) is .Done }
+    let w = c.deploy() ?? tc.sim.World.new(1)
+    assert w.once && c.in_raid
+    w.foes.clear()
+    w
+}
+
+test "no order makes money, loses a bag's rules, or breaks the save" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let c = Campaign.new(seed)
+    c.money = 20_000
+    // Every trader fully open.
+    for q in tc.content.quests() { c.quests.push(Progress { id: q.id, done: true, have: Vec.filled<i32>(q.goals.len(), 0) }) }
+    let worth = fortune(c)
+    let done: i32 = 0
+    for t in 0..1500 {
+        let op = [OP_MOVE, OP_MOVE, OP_SEND, OP_EQUIP, OP_STRIP, OP_BUY, OP_BUY, OP_SELL, OP_REPAIR, OP_FIT, OP_UNFIT, OP_UNLOAD, OP_REFILL][rng.below(13)]
+        let o = Order { op, from: rng.range_i32(0, 4), x: rng.range_i32(0, 10), y: rng.range_i32(0, 12), to: rng.range_i32(0, 3), tx: rng.range_i32(0, 10), ty: rng.range_i32(0, 12), turned: rng.range_i32(0, 2) }
+        if op == OP_BUY { o.to = rng.range_i32(0, tc.content.OFFERS.len().to_i32()) }
+        if op == OP_STRIP { o.x = [0i32, 1, 2, WORN][rng.below(4)] }
+        // Damage something now and then, so there is something to repair.
+        if t % 50 == 0 {
+            for g in mut c.guns { g.condition = rng.range_i32(0, 5000) }
+            if c.armour.class > 0 { c.armour = c.armour.worn(40) }
+            worth = fortune(c)
+        }
+        let before = if t % 10 == 0 { c.save() } else { "" }
+        if c.order(o) is .Done { done += 1 } else if t % 10 == 0 { assert c.save() == before }
+        let now = fortune(c)
+        assert now <= worth
+        worth = now
+        for b in c.load.bags { check_bag(b) }
+        assert c.money >= 0 && c.guns.len() <= 3
+        if t % 25 == 0 {
+            let .Some(again) = Campaign.load(c.save()) else { fail NotFound {} }
+            assert again.save() == c.save() && fortune(again) == now
+        }
+    }
+    // Most random orders make no sense. Enough of them must have.
+    assert done > 120
+}
+
+test "nothing sells for more than it costs" {
+    for t in things() {
+        for trader in tc.content.TRADERS { assert trader.pays(t) <= tc.content.PAYS }
+    }
+    assert tc.content.PAYS < tc.content.REPAIRS && tc.content.REPAIRS <= tc.content.ASKS && tc.content.ASKS > 100
+    for o in tc.content.OFFERS {
+        assert o.price() > 0 && o.level >= 1 && o.level <= tc.content.LEVEL_MAX
+        for trader in tc.content.TRADERS { assert offer_for(trader, o.item()) < o.price() }
+    }
+}
+
+test "ids are unique, and lead back to the thing" {
+    let all = things()
+    for i in 0..all.len() {
+        assert thing_of(all[i].id()) == .Some(all[i])
+        for j in 0..i { assert all[i].id() != all[j].id() }
+    }
+}
+
+test "a quest: accept, raid, hand in, reward, and the next ones open" {
+    let c = Campaign.new(4)
+    assert c.order(Order { op: OP_ACCEPT, to: 2 }) is .Nothing
+    let w = begin(mut c, [1])
+    assert c.order(Order { op: OP_REFILL }) is .Raid && w.jobs.len() == 2
+    for _ in 0..7 { w.count_kill(.Stray) }
+    w.end(.Out)
+    c.settle(w)
+    assert c.news is .Out && !c.in_raid && c.order(Order { op: OP_HAND_IN, to: 2 }) is .Nothing
+    let money = c.money
+    assert c.level(.Broker) == 1 && c.order(Order { op: OP_HAND_IN, to: 1 }) is .Done
+    assert c.money == money + 600 && c.level(.Broker) == 2
+    // Paid once only.
+    assert c.order(Order { op: OP_HAND_IN, to: 1 }) is .Nothing
+    assert c.order(Order { op: OP_ACCEPT, to: 2 }) is .Done && c.order(Order { op: OP_ACCEPT, to: 4 }) is .Nothing
+}
+
+test "after every reward and every purchase the save still opens" {
+    let c = Campaign.new(4)
+    for q in tc.content.quests() {
+        assert c.order(Order { op: OP_ACCEPT, to: q.id }) is .Done
+        for i in 0..q.goals.len() {
+            c.quests[c.quests.len() - 1].have[i] = q.goals[i].count
+            if q.goals[i].aim is .Fetch(t) { assert c.put(Item.of(t, q.goals[i].count)) }
+        }
+        assert c.order(Order { op: OP_HAND_IN, to: q.id }) is .Done
+        for b in c.load.bags { check_bag(b) }
+        assert Campaign.load(c.save()).is_some()
+    }
+    for i in 0..tc.content.OFFERS.len() {
+        let shop = c.clone()
+        shop.money = 100_000
+        let v = shop.order(Order { op: OP_BUY, to: i.to_i32() })
+        assert v is .Done || (v is .Locked && shop.level(tc.content.OFFERS[i].trader) < tc.content.OFFERS[i].level)
+        // Locked ones too: they open later.
+        if v is .Locked { assert shop.put(tc.content.OFFERS[i].item()) }
+        for b in shop.load.bags { check_bag(b) }
+        assert Campaign.load(shop.save()).is_some()
+    }
+}
+
+test "death takes what was carried and keeps kills and marks; getting out keeps it all" {
+    let c = Campaign.new(4)
+    for q in tc.content.quests() { if q.id <= 2 { c.quests.push(Progress { id: q.id, done: true, have: Vec.filled<i32>(q.goals.len(), 0) }) } }
+    let w = begin(mut c, [3])
+    for _ in 0..2 { w.count_kill(.Raider) }
+    w.count_kill(.Stray)
+    let (tx, ty) = tc.content.Place.Warehouse.at()
+    w.player.x = tc.sim.tile_center(tx)
+    w.player.y = tc.sim.tile_center(ty)
+    for _ in 0..tc.sim.MARK_TICKS + 2 { w.step(tc.sim.Input {}) }
+    assert w.jobs[0].done()
+    let stash = c.load.bags[STASH].items.len()
+    w.end(.Dead)
+    c.settle(w)
+    assert c.guns.is_empty() && c.armour.class == 0 && c.load.worth() == 0 && c.load.bags[STASH].items.len() == stash
+    assert c.quests[2].have[0] == 1 && c.quests[2].have[1] == 2
+    // With nothing left, a pistol is lent, and it can be kept by getting out.
+    let again = c.deploy() ?? tc.sim.World.new(1)
+    assert again.rig.guns.len() == 1 && again.rig.guns[0].kind is .Pistol && again.jobs.len() == 1 && c.guns.is_empty()
+    again.end(.Out)
+    c.settle(again)
+    assert c.guns.len() == 1
+}
+
+test "a place only counts as seen by getting out in the same raid" {
+    let c = Campaign.new(4)
+    for q in tc.content.quests() { if q.id <= 3 { c.quests.push(Progress { id: q.id, done: true, have: Vec.filled<i32>(q.goals.len(), 0) }) } }
+    for ending in [tc.sim.Phase.Dead, .Out] {
+        if c.taken(4).is_none() { assert c.order(Order { op: OP_ACCEPT, to: 4 }) is .Done }
+        let w = begin(mut c, [])
+        let (tx, ty) = tc.content.Place.EastPost.at()
+        w.player.x = tc.sim.tile_center(tx)
+        w.player.y = tc.sim.tile_center(ty)
+        w.step(tc.sim.Input {})
+        assert w.jobs[0].done()
+        w.end(ending)
+        c.settle(w)
+        assert c.quests[3].have[0] == (if ending is .Out { 1 } else { 0 })
+    }
+}
+
+test "a quest item waits on the map until it is brought back, and dying loses it" {
+    let c = Campaign.new(4)
+    c.quests.push(Progress { id: 1, done: true, have: [0, 0] })
+    let w = begin(mut c, [2])
+    assert relics(w) == 1
+    w.rig.load.keep(Item.of(.Relic(.Samples), 1))
+    w.end(.Late)
+    c.settle(w)
+    let next = begin(mut c, [])
+    assert relics(next) == 1
+    next.rig.load.keep(Item.of(.Relic(.Samples), 1))
+    next.end(.Out)
+    c.settle(next)
+    // Found: it isn't put out again, nobody buys it, and the medic takes it.
+    let after = begin(mut c, [])
+    assert relics(after) == 0
+    after.end(.Out)
+    c.settle(after)
+    for p in c.load.bags[PACK].items.clone() {
+        if p.item.thing is .Relic(_) { assert c.order(Order { op: OP_SELL, from: PACK.to_i32(), x: p.spot.x, y: p.spot.y, to: 2 }) is .Unwanted }
+    }
+    assert c.order(Order { op: OP_HAND_IN, to: 2 }) is .Done && c.load.count(.Relic(.Samples)) == 0
+}
+
+test "leaving a raid loses what was carried; a crash gives it back" {
+    let c = Campaign.new(4)
+    let before = c.load.worth()
+    let w = begin(mut c, [1])
+    assert w.rig.load.worth() == before
+    let text = c.save()
+    let .Some(left) = Campaign.load(text) else { fail NotFound {} }
+    assert left.news is .Abandoned && left.guns.is_empty() && left.load.worth() == 0 && !left.in_raid && left.quests.len() == 1
+    let .Some(back) = Campaign.load(text.replace("\"crashed\":false", "\"crashed\":true")) else { fail NotFound {} }
+    assert back.news is .Recovered && back.guns.len() == 1 && back.load.worth() == before && back.armour.class == 2
+}
+
+test "a damaged save is refused, and never trusted" (seed: u64) {
+    let c = Campaign.new(seed)
+    let _ = c.order(Order { op: OP_ACCEPT, to: 1 })
+    let text = c.save()
+    assert Campaign.load("").is_none() && Campaign.load("{}").is_none() && Campaign.load(text[0..text.len() - 1]).is_none()
+    for (a, b) in [("\"version\":1", "\"version\":2"), ("tark-commando", "other"), ("\"money\":1000", "\"money\":-5"), ("\"id\":1,\"x\":0", "\"id\":99,\"x\":0"), ("\"count\":3", "\"count\":4")] {
+        assert text.contains(a) && Campaign.load(text.replace(a, b)).is_none()
+    }
+    // Any digit changed: refused, or a campaign that still keeps every rule.
+    let rng = std.rand.seeded(seed)
+    let bytes = std.bytes.of_str(text)
+    for _ in 0..300 {
+        let i = rng.below(bytes.len())
+        if bytes[i] < '0' || bytes[i] > '9' { continue }
+        let hacked = bytes.clone()
+        hacked[i] = '0' + rng.below(10).to_u8()
+        if Campaign.load(std.text.from_utf8(hacked)?) is .Some(d) {
+            for b in d.load.bags { check_bag(b) }
+            let _ = d.order(Order { op: OP_REFILL })
+            let _ = d.deploy()
+        }
+    }
+}
+
+test "loading and emptying magazines, filling up, and parts" {
+    let c = Campaign.new(4)
+    c.money = 5_000
+    assert buy(mut c, .Ammo(.NineAp)) is .Locked && buy(mut c, .Ammo(.FiveBall)) is .Done
+    // Rounds only go into a magazine they fit.
+    let o = at(c, .Ammo(.FiveBall), OP_MOVE)
+    let mag = at(c, .Mag(.Smg), OP_UNLOAD)
+    let onto = Order { to: STASH.to_i32(), tx: mag.x, ty: mag.y, ..o }
+    assert c.order(onto) is .Unfit && c.order(mag) is .Done && c.order(mag) is .Nothing
+    let balls = at(c, .Ammo(.NineBall), OP_MOVE)
+    assert c.order(Order { to: STASH.to_i32(), tx: mag.x, ty: mag.y, ..balls }) is .Done
+    // A part goes on the gun it fits, and comes off again.
+    assert buy(mut c, .Part(.QuickPull)) is .Done
+    assert c.order(at(c, .Part(.QuickPull), OP_EQUIP)) is .Done
+    assert c.guns[0].stats.capacity == 21 && c.guns[0].mag.count() == 21
+    assert c.order(Order { op: OP_UNFIT, to: 0, x: 2 }) is .Done && c.guns[0].mag.capacity == 30
+    assert c.order(at(c, .Part(.QuickPull), OP_SELL)) is .Unwanted
+    let money = c.money
+    assert c.order(Order { op: OP_REFILL }) is .Done && c.guns[0].mag.count() == 30 && c.money <= money
+    assert c.order(Order { op: OP_REFILL }) is .Nothing
+}
+
+test "guns: two long ones and a pistol, and a part won't go where it doesn't fit" {
+    let c = Campaign.new(4)
+    c.money = 5_000
+    assert c.order(at(c, .Gun(.Pistol), OP_EQUIP)) is .Done && c.guns.len() == 2
+    assert buy(mut c, .Gun(.Shotgun)) is .Done && c.order(at(c, .Gun(.Shotgun), OP_EQUIP)) is .Done && c.guns.len() == 3
+    assert buy(mut c, .Gun(.Smg)) is .Done && c.order(at(c, .Gun(.Smg), OP_EQUIP)) is .Done && c.guns.len() == 3
+    assert buy(mut c, .Part(.HeavyStock)) is .Done
+    let o = at(c, .Part(.HeavyStock), OP_FIT)
+    assert c.order(Order { to: 1, ..o }) is .Unfit && c.guns[1].kind is .Pistol
+    assert c.order(Order { to: 0, ..o }) is .Done && c.guns[0].mods.stock == .Some(.HeavyStock)
+    for _ in 0..3 { assert c.order(Order { op: OP_STRIP, x: 0 }) is .Done }
+    assert c.guns.is_empty() && c.order(Order { op: OP_STRIP, x: WORN }) is .Done && c.armour.class == 0
+}

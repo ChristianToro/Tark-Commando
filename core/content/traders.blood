@@ -1,0 +1,109 @@
+/// Who buys and sells what, and for how much.
+namespace tc.content
+
+@derive(Copy, Eq, Show)
+pub enum Trader { Medic, Quartermaster, Broker }
+
+pub const TRADERS: [Trader; 3] = [.Medic, .Quartermaster, .Broker]
+
+pub fn Trader.id(t: Trader) -> u64 { match t { .Medic => 0, .Quartermaster => 1, .Broker => 2 } }
+pub fn Trader.name(t: Trader) -> str { match t { .Medic => "Maren", .Quartermaster => "Osk", .Broker => "Vant" } }
+pub fn Trader.role(t: Trader) -> str { match t { .Medic => "Medic", .Quartermaster => "Quartermaster", .Broker => "Broker" } }
+
+pub const LEVEL_MAX: i32 = 3
+
+/// What a trader asks and pays, in percent of worth. Asking must stay above paying, and repairs above
+/// paying too, or there would be money to be made by going round in circles.
+pub const ASKS: i32 = 130
+pub const PAYS: i32 = 65
+priv const BROKER_PAYS: i32 = 50
+/// Percent of the worth a repair puts back.
+pub const REPAIRS: i32 = 80
+
+/// What a trader gives for a thing, in percent of its worth. 0 is not interested.
+pub fn Trader.pays(t: Trader, x: tc.meta.Thing) -> i32 {
+    if x is .Relic(_) { return 0 }
+    match t {
+        .Medic => if x is .Cure(_) { PAYS } else { 0 },
+        .Quartermaster => if x is .Gun(_) | .Mag(_) | .Ammo(_) | .Vest(_) | .Part(_) | .Grenade { PAYS } else { 0 },
+        // Buys anything, and is the best price for goods.
+        .Broker => if x is .Good(_) { PAYS } else { BROKER_PAYS },
+    }
+}
+
+/// Something for sale, from this loyalty level. Magazines come full of `round`.
+@derive(Copy)
+pub struct Offer {
+    pub trader: Trader
+    pub thing: tc.meta.Thing
+    pub count: i32 = 1
+    pub level: i32 = 1
+    pub round: Round = .NineBall
+}
+
+pub const OFFERS: [Offer; 41] = [
+    Offer { trader: .Medic, thing: .Cure(.Bandage), count: 3 },
+    Offer { trader: .Medic, thing: .Cure(.Tourniquet) },
+    Offer { trader: .Medic, thing: .Cure(.Splint) },
+    Offer { trader: .Medic, thing: .Cure(.Painkillers) },
+    Offer { trader: .Medic, thing: .Cure(.Medkit) },
+    Offer { trader: .Quartermaster, thing: .Gun(.Pistol) },
+    Offer { trader: .Quartermaster, thing: .Gun(.Smg) },
+    Offer { trader: .Quartermaster, thing: .Gun(.Shotgun) },
+    Offer { trader: .Quartermaster, thing: .Gun(.Carbine), level: 2 },
+    Offer { trader: .Quartermaster, thing: .Gun(.Battle), level: 3 },
+    Offer { trader: .Quartermaster, thing: .Gun(.Marksman), level: 3 },
+    Offer { trader: .Quartermaster, thing: .Mag(.Pistol), round: .NineBall },
+    Offer { trader: .Quartermaster, thing: .Mag(.Smg), round: .NineBall },
+    Offer { trader: .Quartermaster, thing: .Mag(.Smg), round: .NineAp, level: 2 },
+    Offer { trader: .Quartermaster, thing: .Mag(.Carbine), round: .FiveBall },
+    Offer { trader: .Quartermaster, thing: .Mag(.Carbine), round: .FiveAp, level: 3 },
+    Offer { trader: .Quartermaster, thing: .Mag(.Battle), round: .SevenBall, level: 2 },
+    Offer { trader: .Quartermaster, thing: .Mag(.Marksman), round: .SevenBall, level: 2 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.NineScrap), count: 30 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.NineBall), count: 30 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.NineAp), count: 30, level: 2 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.Buck), count: 12 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.Slug), count: 12, level: 2 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.FiveBall), count: 30 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.FiveAp), count: 30, level: 3 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.SevenBall), count: 20, level: 2 },
+    Offer { trader: .Quartermaster, thing: .Ammo(.SevenAp), count: 20, level: 3 },
+    Offer { trader: .Quartermaster, thing: .Grenade },
+    Offer { trader: .Quartermaster, thing: .Vest(2) },
+    Offer { trader: .Quartermaster, thing: .Vest(3), level: 2 },
+    Offer { trader: .Quartermaster, thing: .Vest(4), level: 3 },
+    Offer { trader: .Broker, thing: .Part(.FoldingStock) },
+    Offer { trader: .Broker, thing: .Part(.RedDot) },
+    Offer { trader: .Broker, thing: .Part(.QuickPull) },
+    Offer { trader: .Broker, thing: .Part(.HeavyStock) },
+    Offer { trader: .Broker, thing: .Part(.Brake), level: 2 },
+    Offer { trader: .Broker, thing: .Part(.Extended), level: 2 },
+    Offer { trader: .Broker, thing: .Part(.Suppressor), level: 2 },
+    Offer { trader: .Broker, thing: .Part(.Scope), level: 3 },
+    Offer { trader: .Broker, thing: .Good(.Fuel), level: 2 },
+    Offer { trader: .Broker, thing: .Good(.Tools), level: 3 },
+]
+
+/// One of these, new from the shop.
+pub fn Offer.item(o: Offer) -> tc.meta.Item {
+    match o.thing {
+        .Mag(g) => tc.meta.Item.mag(g, o.round, std.i32.MAX),
+        .Gun(g) => {
+            let gun = tc.sim.Gun.new(g, g.scrap(), 9_600)
+            gun.mag.rounds.clear()
+            gun.chamber = .None
+            tc.meta.Item.of_gun(gun)
+        }
+        .Vest(class) => tc.meta.Item.vest(tc.sim.Armour.of(class)),
+        _ => tc.meta.Item.of(o.thing, o.count),
+    }
+}
+
+/// The cheapest round a gun takes.
+pub fn GunKind.scrap(k: GunKind) -> Round { match k { .Pistol | .Smg => .NineScrap, .Shotgun => .Buck, .Carbine => .FiveBall, .Battle | .Marksman => .SevenBall } }
+
+/// A share of an amount, rounded against the player.
+pub fn percent_up(n: i32, percent: i32) -> i32 { (n * percent + 99) / 100 }
+
+pub fn Offer.price(o: Offer) -> i32 { percent_up(o.item().worth(), ASKS) }

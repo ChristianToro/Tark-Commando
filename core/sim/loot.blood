@@ -3,22 +3,22 @@
 namespace tc.sim
 
 @derive(Copy, Eq, Show)
-pub enum LootKind { Body, Grenades, Medkit, Medicine, Ammo, Vest, Case, Tools, Pile }
+pub enum LootKind { Body, Grenades, Medkit, Medicine, Ammo, Vest, Case, Tools, Pile, Parcel }
 
 pub fn LootKind.id(k: LootKind) -> i32 {
-    match k { .Body => 0, .Grenades => 1, .Medkit => 2, .Medicine => 3, .Ammo => 4, .Vest => 5, .Case => 6, .Tools => 7, .Pile => 8 }
+    match k { .Body => 0, .Grenades => 1, .Medkit => 2, .Medicine => 3, .Ammo => 4, .Vest => 5, .Case => 6, .Tools => 7, .Pile => 8, .Parcel => 9 }
 }
 
 pub fn LootKind.name(k: LootKind) -> str {
     match k {
         .Body => "Body", .Grenades => "Grenade box", .Medkit => "First aid box", .Medicine => "Medicine box", .Ammo => "Ammunition box",
-        .Vest => "Armour crate", .Case => "Supply case", .Tools => "Toolbox", .Pile => "On the ground",
+        .Vest => "Armour crate", .Case => "Supply case", .Tools => "Toolbox", .Pile => "On the ground", .Parcel => "Marked crate",
     }
 }
 
 /// Ticks to search one. Things on the ground are in plain sight.
 pub fn LootKind.ticks(k: LootKind) -> i32 {
-    match k { .Pile => 0, .Grenades | .Medkit | .Medicine | .Ammo | .Vest => 25, .Body => 50, .Case | .Tools => 80 }
+    match k { .Pile => 0, .Grenades | .Medkit | .Medicine | .Ammo | .Vest => 25, .Body => 50, .Case | .Tools | .Parcel => 80 }
 }
 
 pub struct Loot {
@@ -83,40 +83,54 @@ pub fn Loot.cache(c: Cache, mut rng: std.rand.Rng) -> Loot {
             any_ammo(mut b, mut rng, true)
             if chance(mut rng, 50) { some(mut b, .Grenade, 1) }
             if chance(mut rng, 40) { some(mut b, .Cure(.Medkit), 1) }
+            if chance(mut rng, 30) { some(mut b, .Part(tc.content.MODS[rng.below(8)]), 1) }
             some(mut b, .Good(any_goods(mut rng)), 1)
         }
         .Tools => { for _ in 0..rng.range_i32(2, 4) { some(mut b, .Good(any_goods(mut rng)), 1) } }
-        .Body | .Pile => (),
+        .Body | .Pile | .Parcel => (),
     }
     Loot { x: c.x, y: c.y, kind: c.kind, bag: b, search: c.kind.ticks() }
 }
 
+/// A gun off a body: worn, and partly loaded.
+priv fn dropped_gun(mut b: tc.meta.Bag, mut rng: std.rand.Rng, percent: i32, kind: tc.content.GunKind, round: tc.content.Round) {
+    if !chance(mut rng, percent) { return }
+    let g = Gun.new(kind, round, rng.range_i32(35, 80) * 100)
+    g.mag.rounds.truncate(rng.below(g.mag.rounds.len()))
+    put(mut b, tc.meta.Item.of_gun(g))
+}
+
 /// What an enemy leaves behind: what it was shooting, and the armour it was wearing.
 priv fn Loot.body(f: Foe, mut rng: std.rand.Rng) -> Loot {
-    let b = tc.meta.Bag.new(6, 5)
+    let b = tc.meta.Bag.new(6, 7)
     if f.armour.left * 5 > f.armour.full { put(mut b, tc.meta.Item.vest(f.armour)) }
     let rounds = rng.range_i32(4, 25)
     match f.kind {
         .Stray => {
+            dropped_gun(mut b, mut rng, 20, .Pistol, .NineScrap)
             if chance(mut rng, 45) { put(mut b, tc.meta.Item.mag(if chance(mut rng, 50) { .Pistol } else { .Smg }, .NineScrap, rounds)) }
             if chance(mut rng, 25) { some(mut b, .Cure(.Bandage), 1) }
             if chance(mut rng, 25) { some(mut b, .Good(any_goods(mut rng)), 1) }
         }
         .Raider => {
+            dropped_gun(mut b, mut rng, 35, .Smg, .NineBall)
             put(mut b, tc.meta.Item.mag(.Smg, .NineBall, rounds))
             if chance(mut rng, 40) { some(mut b, .Cure(MEDS[rng.below(5)]), 1) }
             if chance(mut rng, 25) { some(mut b, .Grenade, 1) }
             if chance(mut rng, 40) { some(mut b, .Good(any_goods(mut rng)), 1) }
         }
         .Custodian => {
+            dropped_gun(mut b, mut rng, 40, .Carbine, .FiveBall)
             put(mut b, tc.meta.Item.mag(.Smg, .NineAp, rounds))
             for _ in 0..2 { if chance(mut rng, 60) { some(mut b, .Good(any_goods(mut rng)), 1) } }
         }
         .Marksman => {
+            dropped_gun(mut b, mut rng, 50, .Marksman, .SevenBall)
             put(mut b, tc.meta.Item.mag(.Marksman, if chance(mut rng, 50) { .SevenAp } else { .SevenBall }, rounds))
             if chance(mut rng, 60) { some(mut b, .Good(.Watch), 1) }
         }
         .Nest => {
+            dropped_gun(mut b, mut rng, 40, .Battle, .SevenBall)
             some(mut b, .Ammo(.NineBall), 30)
             put(mut b, tc.meta.Item.mag(.Battle, .SevenBall, 20))
             if chance(mut rng, 50) { some(mut b, .Good(any_goods(mut rng)), 1) }
@@ -127,7 +141,9 @@ priv fn Loot.body(f: Foe, mut rng: std.rand.Rng) -> Loot {
 
 /// Leaves something to search where an enemy fell.
 pub fn World.leave_body(mut w: World, f: Foe) {
-    let l = Loot.body(f, mut w.rng)
+    // Its own random stream too, for the same reason as the caches.
+    let luck = std.rand.seeded(std.rand.splitmix_word(w.seed, w.loots.len()))
+    let l = Loot.body(f, mut luck)
     w.loots.push(l)
 }
 
@@ -280,7 +296,24 @@ pub fn World.command(mut w: World, cmd: u32) {
     if what != 0 { w.fx.cue(if done { .Pickup } else { .Empty }, w.player.x, w.player.y, w.tick) }
 }
 
-/// Puts on a vest, or starts on some medicine from the player's own bags.
+/// Takes a gun from a bag in hand. The one it replaces goes where it was if it fits there, or
+/// else wherever it can.
+priv fn World.arm(mut w: World, bag: u64, i: u64) -> bool {
+    if w.player.using.is_some() || !(w.rig.action is .Ready) { return false }
+    let p = w.rig.load.bags[bag].take(i)
+    let spot = p.spot
+    let .Some(g) = std.mem.replace(mut p.item.gun, .None) else { return false }
+    let .Some(old) = w.rig.take_up(g) else { return true }
+    let off = tc.meta.Item.of_gun(old)
+    if w.rig.load.bags[bag].free(off.thing, spot, .None) {
+        w.rig.load.bags[bag].items.push(tc.meta.Placed { item: off, spot })
+    } else if w.rig.load.bags[bag].add(off) is .Some(rest) {
+        w.rig.load.keep(rest)
+    }
+    true
+}
+
+/// Puts on a vest, takes up a gun, or starts on some medicine from the player's own bags.
 priv fn World.use_item(mut w: World, from: u64, x: i32, y: i32) -> bool {
     let .Some(i) = w.rig.load.bags[from].at(x, y) else { return false }
     match w.rig.load.bags[from].items[i].item.thing {
@@ -288,6 +321,7 @@ priv fn World.use_item(mut w: World, from: u64, x: i32, y: i32) -> bool {
             w.wear(from, i)
             true
         }
+        .Gun(_) => w.arm(from, i),
         .Cure(m) => {
             if from == tc.meta.LOOT || !m.helps(w.player.body) || w.player.using.is_some() || !(w.rig.action is .Ready) { return false }
             w.player.using = .Some(m)

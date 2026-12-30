@@ -21,13 +21,15 @@ You want a 2D campaign game that plays like *Commando* (top-down, pushing up thr
 
 ## Start here (for the building session)
 
-**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is done: its automated checks passed, and the playtest confirmed that moving and shooting feel good. M2 is done: its property tests hold and every check passes. M3 is done: its scenario, fog, hit-zone and 60-enemy budget tests all pass, but its balance has only been played by the bot so far. M4 is done: its property tests hold, the bot both wins and loses full raids, and the playtest was satisfactory. M5 is next. Feel values are the constants at the top of `core/sim/world.blood` and `core/sim/body.blood`, and the tables in `core/content/arsenal.blood` (guns) and `core/content/roster.blood` (enemies). The repo is on GitHub, with one branch per milestone.
+**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is done: its automated checks passed, and the playtest confirmed that moving and shooting feel good. M2 is done: its property tests hold and every check passes. M3 is done: its scenario, fog, hit-zone and 60-enemy budget tests all pass, but its balance has only been played by the bot so far. M4 is done: its property tests hold, the bot both wins and loses full raids, and the playtest was satisfactory. M5 is built: its end-to-end test passes, and the bot plays whole campaigns, trading and handing in quests between raids. Its economy has only been played by the bot, which goes broke fairly often; that is M8's to tune. M6 is next. Feel values are the constants at the top of `core/sim/world.blood` and `core/sim/body.blood`, and the tables in `core/content/arsenal.blood` (guns) and `core/content/roster.blood` (enemies). The repo is on GitHub, with one branch per milestone.
 
-**Stand-ins from M2, to replace later:** the player starts with all six guns (`Rig.sampler`) and X cycles ready-made attachment kits, until the bunker (M5). Aiming took over right click, so grenades are on G, Space or middle click.
+**The practice raid:** M2's stand-in loadout (all six guns, and X cycling ready-made kits) lives on at `?practice`, where nothing is at stake. Most browser tests and recorded raids use it. Aiming took over right click, so grenades are on G, Space or middle click.
 
 **Stand-ins from M3, to replace later:** one key (H) treats the most urgent wound with the right item. Half of any limb or stomach damage also reaches the thorax, which is what keeps an unarmoured player to about 3–6 weak pistol hits. Enemies have hit zones and can be crippled, but they don't bleed or heal.
 
-**Decisions and stand-ins from M4:** bag actions travel in the recorded input (now 16 bytes), not through `tc_command`, so a replay includes them; `tc_command` arrives with the bunker. Guns are not items yet, so enemies don't drop them: that comes with loadouts in M5. Every raid starts with the same gear, and what is carried out is only reported, not kept. A reload may use magazines from the backpack as well as the chest rig. Running out of time loses the raid, like dying.
+**Decisions and stand-ins from M4:** bag actions travel in the recorded input (now 16 bytes), not through `tc_command`, so a replay includes them; `tc_command` is only for the bunker. A reload may use magazines from the backpack as well as the chest rig. Running out of time loses the raid, like dying.
+
+**Decisions from M5:** the currency is scrip. The free loadout is a worn pistol lent to anyone who sets off without a gun; what is carried out is theirs. Two long guns and a pistol can be carried. Trust with a trader is one level per quest done for them, up to three. Marking a place takes standing on it, like leaving by an exit. Kills and marks count even if you die; reaching a place only counts if you get out of the same raid. Injuries heal between raids. Orders in the bunker are eight 32-bit words, not text, and `tc_open` takes text. Four quests are in, all on Freight Yard; M6 adds the rest and settles which are main. The save is in the browser's local storage and is written after every bunker order, on setting off and as soon as a raid ends. A crash of the whole browser tab can't be told from closing it, so that counts as leaving.
 
 **Already installed on this machine**
 - Blood 0.0.26 in `~/.blood`. Native check, lint, test, run and build all passed on a sample project.
@@ -101,7 +103,7 @@ tark_commando/
 - **Content is Blood tables**, so the compiler checks it and tests validate it. No runtime file parsing.
 - **Rendering:** Canvas 2D at 480×270, integer-scaled. Blood writes a packed list of sprites, lines and vision polygons.
 
-**WASM interface:** `tc_open(save)`, `tc_step(h, input)`, `tc_frame(h, out)`, `tc_view(h, out)` (menu JSON), `tc_command(h, cmd, out)` (buy, move item, start raid), `tc_save(h, out)`, `tc_hash(h)`, `tc_atlas(out)`, `tc_sfx(id, out)`, `tc_close(h)`. Output calls return the size needed, so the shell can grow its buffer and retry.
+**WASM interface:** `tc_open(text)`, `tc_step(h, input)`, `tc_frame(h, out)`, `tc_view(h, out)` (menu JSON), `tc_command(h, order)` (buy, move item, start raid), `tc_save(h, out)`, `tc_hash(h)`, `tc_atlas(out)`, `tc_sfx(id, out)`, `tc_close(h)`. Output calls return the size needed, so the shell can grow its buffer and retry.
 
 **Reuse from Blood instead of writing our own**
 - `std.hot` boxes for state between calls. Blood has no mutable globals; the pattern is in `site/requiem/main.blood`.

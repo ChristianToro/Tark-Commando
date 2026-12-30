@@ -2,7 +2,8 @@
 /// moved, never copied, and anything that doesn't fit is handed back.
 namespace tc.meta
 
-/// Bags are never larger than this either way, so a cell fits in six bits of a command.
+/// Bags in a raid are never larger than this either way, so a cell fits in six bits of a command. Only
+/// the stash is larger.
 pub const SIDE_MAX: i32 = 8
 
 /// A place in a bag. Turned swaps the item's width and height.
@@ -96,7 +97,7 @@ pub fn Bag.take(mut b: Bag, i: u64) -> Placed {
 }
 
 /// Takes `n` off a stack, and the item with it when none are left.
-priv fn Bag.reduce(mut b: Bag, i: u64, n: i32) {
+pub fn Bag.reduce(mut b: Bag, i: u64, n: i32) {
     b.items[i].item.count -= n
     if b.items[i].item.count <= 0 { let _ = b.take(i) }
 }
@@ -113,7 +114,7 @@ pub fn Bag.hash(b: Bag, seed: u64) -> u64 {
 
 pub const CHEST: u64 = 0
 pub const PACK: u64 = 1
-/// Whatever is being searched. It has no cells while nothing is.
+/// Whatever is being searched, or the stash in the bunker. It has no cells while there is neither.
 pub const LOOT: u64 = 2
 
 /// The player's bags, plus the open container, so everything moves by the same rules.
@@ -129,7 +130,7 @@ pub fn Load.new() -> Load { Load { bags: [Bag.new(6, 4), Bag.new(6, 7), Bag.new(
 /// Puts an item away: small useful things in the chest rig, the rest in the backpack, or wherever
 /// there is room. Hands back what didn't fit.
 pub fn Load.stow(mut l: Load, move item: Item) -> Option<Item> {
-    let first = if item.thing is .Good(_) | .Vest(_) { PACK } else { CHEST }
+    let first = if item.thing is .Good(_) | .Vest(_) | .Gun(_) | .Part(_) | .Relic(_) { PACK } else { CHEST }
     let .Some(rest) = l.bags[first].add(move item) else { return .None }
     l.bags[PACK - first].add(move rest)
 }
@@ -183,11 +184,14 @@ pub fn Load.drop(mut l: Load, from: u64, x: i32, y: i32) -> bool {
     true
 }
 
-/// Empties the open container into the bags as far as there is room, the most valuable first.
+/// What to take first: what a quest wants, then the most valuable.
+priv fn Item.appeal(i: Item) -> i32 { if i.thing is .Relic(_) { std.i32.MAX } else { i.worth() } }
+
+/// Empties the open container into the bags as far as there is room, the most wanted first.
 /// Returns whether anything moved.
 pub fn Load.take_all(mut l: Load) -> bool {
     let held = std.mem.take(mut l.bags[LOOT].items)
-    held.sort_by { a, b => b.item.worth().cmp(a.item.worth()) }
+    held.sort_by { a, b => b.item.appeal().cmp(a.item.appeal()) }
     let moved = false
     for p in move held {
         let spot = p.spot

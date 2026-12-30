@@ -1,5 +1,4 @@
-/// Everything that can be carried, and how much room it takes. Guns stay in the hands until the
-/// bunker (M5).
+/// Everything that can be carried, how much room it takes and what it is worth.
 namespace tc.meta
 
 /// Things only worth carrying out.
@@ -17,7 +16,16 @@ pub enum Thing {
     /// Armour of this class.
     Vest(i32)
     Good(Goods)
+    Gun(tc.content.GunKind)
+    Part(tc.content.Mod)
+    Relic(Relic)
 }
+
+/// Things wanted for one quest and by nobody else.
+@derive(Copy, Eq, Show)
+pub enum Relic { Samples }
+
+pub const RELICS: [Relic; 1] = [.Samples]
 
 pub struct Item {
     pub thing: Thing
@@ -28,6 +36,8 @@ pub struct Item {
     pub capacity: i32 = 0
     /// The state of a vest.
     pub armour: tc.sim.Armour = tc.sim.Armour {}
+    /// The gun itself, with whatever is loaded and fitted.
+    pub gun: Option<tc.sim.Gun> = .None
 }
 
 pub fn Item.of(thing: Thing, count: i32) -> Item { Item { thing, count } }
@@ -38,6 +48,8 @@ pub fn Item.mag(gun: tc.content.GunKind, round: tc.content.Round, count: i32) ->
 }
 
 pub fn Item.vest(a: tc.sim.Armour) -> Item { Item { thing: .Vest(a.class), armour: a } }
+
+pub fn Item.of_gun(move g: tc.sim.Gun) -> Item { Item { thing: .Gun(g.kind), gun: .Some(g) } }
 
 pub fn Item.top(m: Item) -> Option<tc.content.Round> {
     if m.rounds.is_empty() { .None } else { .Some(m.rounds[m.rounds.len() - 1]) }
@@ -51,6 +63,9 @@ pub fn Thing.size(t: Thing) -> (i32, i32) {
         .Cure(m) => if m is .Medkit { (2, 2) } else if m is .Splint { (1, 2) } else { (1, 1) },
         .Vest(class) => if class >= 4 { (3, 3) } else { (2, 3) },
         .Good(g) => match g { .Wire | .Watch => (1, 1), .Board | .Papers => (1, 2), .Fuel => (2, 2), .Tools => (3, 2) },
+        .Gun(g) => match g { .Pistol => (2, 1), .Smg => (3, 2), .Shotgun => (5, 1), .Carbine => (4, 2), .Battle => (5, 2), .Marksman => (6, 2) },
+        .Part(_) => (1, 1),
+        .Relic(_) => (2, 1),
     }
 }
 
@@ -63,7 +78,7 @@ pub fn Thing.stack(t: Thing) -> i32 {
     }
 }
 
-/// What one is worth. Traders use these from M5.
+/// What one is worth. Traders ask more and pay less: see `tc.content.price`.
 pub fn Thing.value(t: Thing) -> i32 {
     match t {
         .Mag(_) => 20,
@@ -72,6 +87,9 @@ pub fn Thing.value(t: Thing) -> i32 {
         .Grenade => 60,
         .Vest(class) => class * 90,
         .Good(g) => match g { .Wire => 45, .Board => 130, .Watch => 220, .Fuel => 180, .Papers => 320, .Tools => 260 },
+        .Gun(g) => match g { .Pistol => 260, .Smg => 600, .Shotgun => 550, .Carbine => 1100, .Battle => 1600, .Marksman => 1900 },
+        .Part(m) => match m { .Suppressor => 420, .Brake => 260, .RedDot => 240, .Scope => 480, .Extended => 300, .QuickPull => 180, .HeavyStock => 220, .FoldingStock => 200 },
+        .Relic(_) => 0,
     }
 }
 
@@ -83,17 +101,31 @@ pub fn Thing.name(t: Thing) -> str {
         .Grenade => "Grenade",
         .Vest(class) => if class >= 4 { "Heavy armour" } else if class == 3 { "Steel plates" } else { "Soft vest" },
         .Good(g) => match g { .Wire => "Copper wire", .Board => "Circuit board", .Watch => "Gold watch", .Fuel => "Fuel can", .Papers => "Port ledgers", .Tools => "Tool case" },
+        .Gun(g) => g.name(),
+        .Part(m) => m.name(),
+        .Relic(r) => match r { .Samples => "Sample case" },
     }
 }
 
-/// What everything in this place is worth, rounds in a magazine included. Worn armour is worth less.
+/// What everything in this place is worth: rounds in a magazine and parts on a gun included. Worn
+/// armour and worn guns are worth less.
 pub fn Item.worth(i: Item) -> i32 {
+    if i.gun is .Some(g) { return gun_worth(g) }
     let n = i.thing.value() * i.count
     if i.thing is .Vest(_) { n = n * i.armour.left / i.armour.full }
     for r in i.rounds { n += Thing.Ammo(r).value() }
     n
 }
 
+pub fn gun_worth(g: tc.sim.Gun) -> i32 {
+    let n = Thing.Gun(g.kind).value() * (4_000 + 6_000 * g.condition / tc.sim.CONDITION_MAX) / 10_000
+    for s in tc.content.SLOTS { if g.mods.get(s) is .Some(m) { n += Thing.Part(m).value() } }
+    for r in g.mag.rounds { n += Thing.Ammo(r).value() }
+    if g.chamber is .Some(r) { n += Thing.Ammo(r).value() }
+    n
+}
+
+/// Numbers never change once a save has used them.
 pub fn Thing.id(t: Thing) -> i32 {
     match t {
         .Mag(g) => g.id(),
@@ -102,12 +134,37 @@ pub fn Thing.id(t: Thing) -> i32 {
         .Grenade => 30,
         .Vest(class) => 40 + class,
         .Good(g) => match g { .Wire => 50, .Board => 51, .Watch => 52, .Fuel => 53, .Papers => 54, .Tools => 55 },
+        .Gun(g) => 60 + g.id(),
+        .Part(m) => 70 + m.id(),
+        .Relic(r) => match r { .Samples => 80 },
     }
+}
+
+/// Every kind of thing there is.
+pub fn things() -> Vec<Thing> {
+    let all: Vec<Thing> = [.Grenade]
+    for g in tc.content.GUNS {
+        all.push(.Gun(g))
+        if !g.info().tube { all.push(.Mag(g)) }
+    }
+    for r in tc.content.ROUNDS { all.push(.Ammo(r)) }
+    for m in tc.sim.MEDS { all.push(.Cure(m)) }
+    for class: i32 in 2..5 { all.push(.Vest(class)) }
+    for g in GOODS { all.push(.Good(g)) }
+    for m in tc.content.MODS { all.push(.Part(m)) }
+    for r in RELICS { all.push(.Relic(r)) }
+    all
+}
+
+pub fn thing_of(id: i32) -> Option<Thing> {
+    for t in things() { if t.id() == id { return .Some(t) } }
+    .None
 }
 
 pub fn Item.hash(i: Item, seed: u64) -> u64 {
     let h = seed
     for v in [i.thing.id(), i.count, i.capacity, i.armour.left, i.rounds.len().to_i32()] { h = tc.math.mix_i32(h, v) }
     for r in i.rounds { h = tc.math.mix_i32(h, r.id()) }
+    if i.gun is .Some(g) { h = g.hash(h) }
     h
 }
