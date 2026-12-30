@@ -1,0 +1,333 @@
+/// How enemies think. All of them stop and visibly aim before firing, which is the player's cue to
+/// move. They only know where the player is while they can see them; after that they go by the last
+/// place they saw or heard something.
+namespace tc.sim
+
+/// Searches for a route allowed per tick, shared by everyone.
+priv const ROUTES_PER_TICK: i32 = 3
+/// Enemies working round the side at once.
+priv const FLANKERS: i32 = 2
+priv const ARRIVED: i32 = 9 * PX
+/// Ticks of walking into something before giving up on getting there.
+priv const STUCK: i32 = 30
+
+/// Tells enemies in earshot where a sound came from.
+pub fn World.make_noise(mut w: World, x: i32, y: i32, radius: i32) {
+    for i in 0..w.foes.len() {
+        let s = w.foes[i]
+        if !(s.mood is .Patrol | .Search | .Investigate) || tc.math.length(s.x - x, s.y - y) >= radius { continue }
+        // Already on the way to something: just change where.
+        if !(s.mood is .Investigate) { s.timer = w.rng.range_i32(25, 70) }
+        s.mood = .Investigate
+        s.known = tc.math.Vec2 { x, y }
+        s.face = tc.math.direction(x - s.x, y - s.y)
+        s.head_for(x, y)
+        w.foes[i] = s
+    }
+}
+
+/// Sets where to walk. The old route is kept if the goal hardly moved.
+priv fn Foe.head_for(mut s: Foe, x: i32, y: i32) {
+    if tc.math.length(s.goal.x - x, s.goal.y - y) > 2 * TILE { s.route = Route {} }
+    s.goal = tc.math.Vec2 { x, y }
+    s.stuck = 0
+}
+
+priv fn Foe.set(mut s: Foe, mood: Mood, ticks: i32) {
+    s.mood = mood
+    s.timer = ticks
+}
+
+/// Takes health from one zone, then reacts.
+pub fn World.hurt_foe(mut w: World, i: u64, zone: Zone, amount: i32, push: tc.math.Vec2) {
+    let s = w.foes[i]
+    let info = s.kind.info()
+    s.body.hurt(zone, amount)
+    s.hurt = 5
+    if info.walk > 0 { let _ = slide(w.grid, mut s.x, mut s.y, push.x * 3 / 4, push.y * 3 / 4) }
+    if s.body.dead() {
+        s.mood = .Dead
+        s.face = tc.math.Vec2 { x: -push.x, y: -push.y }
+        w.kills += 1
+        w.fx.cue(.Kill, s.x, s.y, w.tick)
+        w.foes[i] = s
+        w.scare_near(s.x, s.y)
+        return
+    }
+    w.fx.cue(.HitBody, s.x, s.y, w.tick)
+    // Being shot gives away where it came from.
+    let unaware = s.mood is .Patrol | .Search | .Investigate
+    if unaware { s.known = tc.math.Vec2 { x: w.player.x, y: w.player.y } }
+    if info.panic > 0 && w.rng.below(info.panic) == 0 {
+        s.set(.Flee, w.rng.range_i32(50, 110))
+    } else if s.kind is .Raider && !(s.mood is .Cover | .Flank) && w.rng.below(2) == 0 {
+        w.take_cover(mut s)
+    } else if unaware || (s.mood is .Aim && s.kind is .Stray | .Raider) {
+        s.set(.Engage, w.rng.range_i32(10, 30))
+    }
+    w.foes[i] = s
+}
+
+/// Seeing a neighbour die sends some of them running.
+pub fn World.scare_near(mut w: World, x: i32, y: i32) {
+    for i in 0..w.foes.len() {
+        let s = w.foes[i]
+        let panic = s.kind.info().panic
+        if s.mood is .Dead || panic == 0 || tc.math.length(s.x - x, s.y - y) > 70 * PX { continue }
+        if w.rng.below(panic) == 0 { w.foes[i].set(.Flee, w.rng.range_i32(50, 110)) }
+    }
+}
+
+/// Takes one step toward the goal, round obstacles if need be. True once there, or if it can't be reached.
+priv fn World.walk(mut w: World, mut s: Foe, speed: i32) -> bool {
+    if speed == 0 || s.stuck > STUCK { return true }
+    if tc.math.length(s.goal.x - s.x, s.goal.y - s.y) < ARRIVED { return true }
+    let to = s.goal
+    if !w.grid.clear_walk(s.x, s.y, to.x, to.y) {
+        if s.route.at >= s.route.len {
+            // Out of searches this tick: wait for the next one.
+            if w.nav.left <= 0 { return false }
+            w.nav.left -= 1
+            let .Some(r) = w.nav.route(w.grid, s.x, s.y, to.x, to.y) else { return true }
+            if r.len == 0 { return true }
+            s.route = r
+        }
+        to = w.tile_point(s.route.tiles[s.route.at])
+        // Cut the corner when the tile after is already in reach.
+        if s.route.at + 1 < s.route.len {
+            let next = w.tile_point(s.route.tiles[s.route.at + 1])
+            if w.grid.clear_walk(s.x, s.y, next.x, next.y) {
+                s.route.at += 1
+                to = next
+            }
+        }
+        if tc.math.length(to.x - s.x, to.y - s.y) < 3 * PX { s.route.at += 1 }
+    }
+    s.go = tc.math.direction(to.x - s.x, to.y - s.y)
+    s.face = s.go
+    let _ = w.move_foe(mut s, speed)
+    false
+}
+
+priv fn World.tile_point(w: World, tile: i32) -> tc.math.Vec2 {
+    tc.math.Vec2 { x: tile_center(tile % w.grid.w), y: tile_center(tile / w.grid.w) }
+}
+
+/// Moves along `go`, slower on bad legs. False if something was in the way.
+priv fn World.move_foe(w: World, mut s: Foe, speed: i32) -> bool {
+    let v = if s.body.crippled(.Legs) { speed / 2 } else { speed }
+    s.walked += 1
+    let x = s.x
+    let y = s.y
+    let clear = slide(w.grid, mut s.x, mut s.y, tc.math.along(s.go.x, v), tc.math.along(s.go.y, v))
+    s.stuck = if (s.x - x).abs() + (s.y - y).abs() < v / 3 { s.stuck + 1 } else { 0 }
+    clear
+}
+
+/// Runs for the nearest place the player can't see, or keeps fighting if there is none.
+priv fn World.take_cover(mut w: World, mut s: Foe) {
+    if w.nav.cover(w.grid, s.x, s.y, w.player.x, w.player.y) is .Some(at) {
+        s.head_for(at.x, at.y)
+        s.set(.Cover, w.rng.range_i32(45, 100))
+    } else {
+        s.set(.Engage, w.rng.range_i32(20, 50))
+    }
+}
+
+/// Runs for a spot beside the player instead of in front.
+priv fn World.flank(mut w: World, mut s: Foe) -> bool {
+    let busy: i32 = 0
+    for f in w.foes { if f.mood is .Flank { busy += 1 } }
+    if busy >= FLANKERS { return false }
+    let v = tc.math.direction(s.x - w.player.x, s.y - w.player.y)
+    let side: i32 = if w.rng.below(2) == 0 { 1 } else { -1 }
+    for turn in [side, -side] {
+        let x = w.player.x - tc.math.along(v.y * turn, 95 * PX)
+        let y = w.player.y + tc.math.along(v.x * turn, 95 * PX)
+        if x > 0 && y > 0 && !w.grid.hits_body(x, y, BODY_HALF) {
+            s.head_for(x, y)
+            s.set(.Flank, 300)
+            return true
+        }
+    }
+    false
+}
+
+/// Picks a spot a few tiles away that can be strolled to in a straight line.
+priv fn World.stroll(mut w: World, mut s: Foe) -> bool {
+    for _ in 0..4 {
+        let x = s.x + w.rng.range_i32(-5, 6) * TILE
+        let y = s.y + w.rng.range_i32(-5, 6) * TILE
+        if x <= 0 || y <= 0 || w.grid.hits_body(x, y, BODY_HALF) || !w.grid.clear_walk(s.x, s.y, x, y) { continue }
+        s.head_for(x, y)
+        return true
+    }
+    false
+}
+
+pub fn World.step_foes(mut w: World) {
+    w.nav.left = ROUTES_PER_TICK
+    for i in 0..w.foes.len() {
+        let s = w.foes[i]
+        let dx = w.player.x - s.x
+        let dy = w.player.y - s.y
+        if s.mood is .Dead || dx.abs() > FOE_ACTIVE || dy.abs() > FOE_ACTIVE { continue }
+        s.hurt = std.num.max(s.hurt - 1, 0)
+        w.think(mut s, dx, dy)
+        w.foes[i] = s
+    }
+    w.separate()
+}
+
+priv fn World.think(mut w: World, mut s: Foe, dx: i32, dy: i32) {
+    let info = s.kind.info()
+    let dist = tc.math.length(dx, dy)
+    let to = tc.math.direction(dx, dy)
+    let alive = w.phase is .Playing
+    let sees = alive && dist < info.sight * PX && w.grid.sees(s.x, s.y, w.player.x, w.player.y)
+    if sees { s.known = tc.math.Vec2 { x: w.player.x, y: w.player.y } }
+    if !alive && !(s.mood is .Patrol) {
+        s.set(.Patrol, 60)
+        s.strolling = false
+    }
+    s.timer -= 1
+    match s.mood {
+        .Dead => (),
+        .Patrol => {
+            if sees {
+                s.set(.Engage, w.rng.range_i32(20, 50))
+            } else if s.strolling {
+                if w.walk(mut s, info.walk / 2) { s.strolling = false }
+            } else if s.timer <= 0 {
+                s.timer = w.rng.range_i32(60, 180)
+                if info.walk > 0 && w.rng.below(3) == 0 { s.strolling = w.stroll(mut s) }
+                if !s.strolling { s.face = tc.math.nudge(s.face, w.rng.range_i32(-900, 900)) }
+            }
+        }
+        .Investigate => {
+            if sees {
+                s.set(.Engage, w.rng.range_i32(15, 35))
+            } else if s.timer <= 0 && w.walk(mut s, info.walk) {
+                s.set(.Search, w.rng.range_i32(180, 300))
+                s.strolling = false
+            }
+        }
+        .Search => {
+            if sees {
+                s.set(.Engage, w.rng.range_i32(8, 24))
+            } else if s.timer <= 0 {
+                s.set(.Patrol, 60)
+                s.strolling = false
+            } else if s.strolling {
+                if w.walk(mut s, info.walk) { s.strolling = false }
+            } else if s.timer % 40 == 0 {
+                s.face = tc.math.nudge(s.face, w.rng.range_i32(-1400, 1400))
+                s.strolling = info.walk > 0 && w.stroll(mut s)
+            }
+        }
+        .Engage => w.engage(mut s, info, sees, dist, to),
+        .Aim => {
+            if !sees {
+                s.set(.Engage, 20)
+            } else if s.timer <= 0 {
+                s.shots = w.rng.range_i32(info.burst.0, info.burst.1)
+                s.set(.Burst, 0)
+            } else if s.timer > info.locks {
+                s.face = to
+            }
+        }
+        .Burst => {
+            if s.timer <= 0 { w.foe_shot(mut s, info) }
+        }
+        .Cover => {
+            // The timer only runs once it is there.
+            if !w.walk(mut s, info.run) {
+                s.timer += 1
+            } else {
+                s.face = tc.math.direction(s.known.x - s.x, s.known.y - s.y)
+                if sees { s.set(.Aim, w.rng.range_i32(info.aim.0, info.aim.1)) } else if s.timer <= 0 { s.set(.Engage, 15) }
+            }
+        }
+        .Flank => {
+            if (sees && dist < 80 * PX) || s.timer <= 0 || w.walk(mut s, info.run) { s.set(.Engage, 8) }
+        }
+        .Flee => {
+            s.go = tc.math.Vec2 { x: -to.x, y: -to.y }
+            s.face = s.go
+            let _ = w.move_foe(mut s, info.run)
+            if s.timer <= 0 { s.set(.Engage, w.rng.range_i32(20, 60)) }
+        }
+    }
+}
+
+/// Closing in, then circling, until it is time to shoot. Without a view it goes where it last had one.
+priv fn World.engage(mut w: World, mut s: Foe, info: tc.content.FoeInfo, sees: bool, dist: i32, to: tc.math.Vec2) {
+    if !sees {
+        if info.walk == 0 {
+            s.face = tc.math.direction(s.known.x - s.x, s.known.y - s.y)
+            if s.timer < -120 { s.set(.Patrol, 60) }
+            return
+        }
+        s.head_for_known()
+        if w.walk(mut s, info.walk) {
+            s.set(.Search, w.rng.range_i32(180, 300))
+            s.strolling = false
+        }
+        return
+    }
+    s.face = to
+    if s.timer <= 0 {
+        s.set(.Aim, w.rng.range_i32(info.aim.0, info.aim.1))
+        return
+    }
+    // Marksmen hold still in the open: they have no reason to come closer.
+    if info.walk == 0 || s.kind is .Marksman { return }
+    let near = info.near * PX
+    if dist > near { s.go = to }
+    if !w.move_foe(mut s, info.walk) && dist <= near { s.go = tc.math.Vec2 { x: -s.go.x, y: -s.go.y } }
+}
+
+/// Keeps the stuck count, which `head_for` clears.
+priv fn Foe.head_for_known(mut s: Foe) {
+    let stuck = s.stuck
+    s.head_for(s.known.x, s.known.y)
+    s.stuck = stuck
+}
+
+priv fn World.foe_shot(mut w: World, mut s: Foe, info: tc.content.FoeInfo) {
+    let wide = if s.body.crippled(.Arms) { info.spread * 2 } else { info.spread }
+    let v = tc.math.nudge(s.face, w.rng.range_i32(-wide, wide + 1))
+    w.bullets.push(Bullet { x: s.x, y: s.y, v, speed: info.speed, by: s.kind })
+    w.fx.flash(s.x + tc.math.along(v.x, MUZZLE), s.y + tc.math.along(v.y, MUZZLE))
+    w.fx.cue(match s.kind { .Stray | .Raider | .Custodian => .StrayShot, .Marksman => .ShotHeavy, .Nest => .ShotRifle }, s.x, s.y, w.tick)
+    s.shots -= 1
+    s.timer = info.gap
+    if s.shots > 0 { return }
+    s.set(.Engage, w.rng.range_i32(info.rest.0, info.rest.1))
+    let choice = w.rng.below(4)
+    if s.kind is .Raider && choice == 0 && w.flank(mut s) { return }
+    if (s.kind is .Raider && choice < 3) || (s.kind is .Marksman && choice < 2) {
+        w.take_cover(mut s)
+        return
+    }
+    // Step sideways after shooting.
+    s.go = if choice % 2 == 0 { tc.math.Vec2 { x: -v.y, y: v.x } } else { tc.math.Vec2 { x: v.y, y: -v.x } }
+}
+
+/// Pushes overlapping enemies apart so a group stays readable.
+pub fn World.separate(mut w: World) {
+    for i in 0..w.foes.len() {
+        if w.foes[i].mood is .Dead | .Patrol || w.foes[i].kind is .Nest { continue }
+        let x = w.foes[i].x
+        let y = w.foes[i].y
+        for j in 0..w.foes.len() {
+            let dx = x - w.foes[j].x
+            let dy = y - w.foes[j].y
+            if i == j || w.foes[j].mood is .Dead || dx.abs() > 13 * PX || dy.abs() > 13 * PX { continue }
+            let away = tc.math.direction(dx, if dx == 0 && dy == 0 { i.to_i32() - j.to_i32() } else { dy })
+            let _ = slide(w.grid, mut x, mut y, away.x / 8, away.y / 8)
+        }
+        w.foes[i].x = x
+        w.foes[i].y = y
+    }
+}

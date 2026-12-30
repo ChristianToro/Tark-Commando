@@ -9,7 +9,7 @@ function mashed(seed, ticks) {
   const next = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s; };
   let buttons = 0;
   for (let t = 0; t < ticks; t++) {
-    if (t % 11 === 0) buttons = next() >>> 15;
+    if (t % 11 === 0) buttons = next() >>> 14;
     log.writeUInt32LE(buttons, t * INPUT_BYTES);
     log.writeInt32LE(next() | 0, t * INPUT_BYTES + 4);
     log.writeInt32LE((next() >>> 8) % 70000, t * INPUT_BYTES + 8);
@@ -119,6 +119,38 @@ test('guns: aim, switch, fire modes, magazine check, attachments and ammo', asyn
   await page.keyboard.press('KeyV');
   await expect(gun).toContainText('reloading');
   await expect(page.locator('#crash')).toBeHidden();
+});
+
+test('health: wounds show, and H treats them', async ({ page }) => {
+  await lab(page, botRaid(1).log);
+  // Play the bot's raid until it is about to treat something, then hand over to the heal key.
+  const seen = await page.evaluate(() => {
+    const { game, log } = window.lab;
+    const v = new DataView(log.buffer);
+    game.open(1n);
+    for (let t = 0; t < log.length / 12; t++) {
+      const buttons = v.getUint32(t * 12, true);
+      if (buttons & 131072) break;
+      game.step(buttons, v.getInt32(t * 12 + 4, true), v.getInt32(t * 12 + 8, true));
+    }
+    const draw = () => {
+      const words = game.frame();
+      window.tc.renderer.draw(words);
+      window.tc.hud.draw(words);
+      return Array.from(words.subarray(0, 48));
+    };
+    const before = draw();
+    const hurt = document.querySelector('#hp').textContent;
+    game.step(131072, 0, 0);
+    game.step(0, 0, 0);
+    draw();
+    return { treat: before[44], zones: before.slice(30, 35), hurt, busy: document.querySelector('#gun').textContent };
+  });
+  expect(seen.treat).toBeGreaterThanOrEqual(0);
+  expect(Math.min(...seen.zones)).toBeLessThan(100);
+  expect(seen.hurt).toContain('H: ');
+  expect(seen.busy).toMatch(/bandaging|tourniquet|splinting|medkit|painkillers/);
+  await page.screenshot({ path: 'test-results/healing.png' });
 });
 
 test('screens: start, firefights, death and escape', async ({ page }) => {

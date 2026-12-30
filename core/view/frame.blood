@@ -1,20 +1,23 @@
 /// World -> packed draw list, all little-endian 32-bit words.
 ///
-/// Header (32 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
-///   phase ticks, health, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 unknown),
+/// Header (48 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
+///   phase ticks, the weaker of head and thorax in percent, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 unknown),
 ///   grenades, kills, hurt ticks, crosshair gap in pixels, gun, fire mode (0 semi, 1 burst, 2 auto),
-///   round chambered or -1, action (`Action.id`), its progress 0..1024, jammed, spare magazines,
+///   round chambered or -1, action (`Action.id`, or 7 + `Med.id` while using medicine), its progress 0..1024, jammed, spare magazines,
 ///   loose rounds, armour class, armour left in percent, gun condition in percent, kit, sights
-///   0..1024, preferred round or -1, two spare.
+///   0..1024, preferred round or -1,
+///   five zones in percent (head, thorax, stomach, arms, legs), then zones with light bleeds, heavy
+///   bleeds and breaks (one bit each), ticks of painkiller left, five medicine counts (`MEDS`), the
+///   medicine the heal key would use or -1, in pain, two spare.
 ///   Gun, round and kit numbers index the names in `catalogue`.
 /// Sprite (4 words): atlas cell, x, y, alpha 0..255. In draw order.
-/// Line (5 words): x0, y0, x1, y1, alpha.
+/// Line (5 words): x0, y0, x1, y1, alpha. A negative alpha is a red aiming line.
 /// Cue (4 words): sequence number, sound id, x, y.
 /// Positions are world coordinates in 1/256 px unless noted.
 namespace tc.view
 
-pub const FRAME_VERSION: u32 = 3
-pub const HEADER_BYTES: u64 = 128
+pub const FRAME_VERSION: u32 = 4
+pub const HEADER_BYTES: u64 = 192
 
 /// Writes while there is room and keeps counting when there isn't.
 @derive(Copy)
@@ -71,7 +74,19 @@ priv fn tile_cell(g: tc.sim.Grid, tx: i32, ty: i32) -> i32 {
     }
 }
 
-priv fn draw_tiles(g: tc.sim.Grid, cam: tc.math.Vec2, mut p: Pen, mut out: [u8], mut n: i32) {
+/// Ground out of sight is dimmed, never hidden. Edges are softened by the tiles beside them.
+priv fn light(s: tc.sim.Sight, tx: i32, ty: i32) -> i32 {
+    let n: i32 = if s.at(tx, ty) { 2 } else { 0 }
+    for d in BESIDE { if s.at(tx + d.0, ty + d.1) { n += 1 } }
+    if s.at(tx, ty) { 195 + n * 10 } else { FOGGED + n * 12 }
+}
+
+priv const BESIDE: [(i32, i32); 4] = [(0, -1), (-1, 0), (1, 0), (0, 1)]
+priv const FOGGED: i32 = 125
+/// How solid an enemy looks when out of sight: obscured, but always there.
+pub const FOE_FOGGED: i32 = 150
+
+priv fn draw_tiles(g: tc.sim.Grid, sight: tc.sim.Sight, cam: tc.math.Vec2, mut p: Pen, mut out: [u8], mut n: i32) {
     let x0 = std.num.max((cam.x - 256) / tc.sim.TILE, 0)
     let y0 = std.num.max((cam.y - 256) / tc.sim.TILE, 0)
     let x1 = std.num.min((cam.x + tc.sim.VIEW_W * 256) / tc.sim.TILE, g.w - 1)
@@ -81,9 +96,10 @@ priv fn draw_tiles(g: tc.sim.Grid, cam: tc.math.Vec2, mut p: Pen, mut out: [u8],
             let x = tc.sim.tile_center(tx)
             let y = tc.sim.tile_center(ty)
             let t = g.at(tx, ty)
+            let lit = light(sight, tx, ty)
             // A fence is see-through, so it needs ground under it.
-            if t == tc.sim.T_FENCE { p.sprite(mut out, mut n, tc.art.TILES + tc.art.GRAVEL, x, y, 255) }
-            p.sprite(mut out, mut n, tile_cell(g, tx, ty), x, y, 255)
+            if t == tc.sim.T_FENCE { p.sprite(mut out, mut n, tc.art.TILES + tc.art.GRAVEL, x, y, lit) }
+            p.sprite(mut out, mut n, tile_cell(g, tx, ty), x, y, lit)
             if t < tc.sim.T_WALL && g.blocks(tx, ty - 1, .Sight) {
                 p.sprite(mut out, mut n, tc.art.TILES + tc.art.SHADE, x, y, 255)
             }
@@ -120,6 +136,17 @@ priv fn puff_look(p: tc.sim.Particle) -> (i32, i32) {
 
 priv fn facing(base: i32, v: tc.math.Vec2) -> i32 { base + tc.math.dir32(v).to_i32() }
 
+/// The first of an enemy's sprites: four steps of a walk, then lying dead.
+priv fn sheet(s: tc.sim.Foe) -> i32 {
+    match s.kind {
+        .Stray => if s.armour.class > 0 { tc.art.PLATED } else { tc.art.STRAY },
+        .Raider => tc.art.RAIDER,
+        .Custodian => tc.art.CUSTODIAN,
+        .Marksman => tc.art.MARKSMAN,
+        .Nest => tc.art.NEST,
+    }
+}
+
 /// How full the magazine is, if the player has reason to know.
 priv fn magazine(r: tc.sim.Rig) -> i32 {
     let g = r.guns[r.held]
@@ -142,28 +169,32 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
     let p = Pen { at: HEADER_BYTES }
     let n: i32 = 0
     let fx = tc.art.FX
-    draw_tiles(w.grid, cam, mut p, mut out, mut n)
+    let me = w.player
+    // One tile more than the view on every side, so its edges blend too.
+    let sight = tc.sim.Sight.look(w.grid, me.x, me.y, cam.x / tc.sim.TILE - 2, cam.y / tc.sim.TILE - 2, tc.sim.VIEW_W / tc.sim.TILE_PX + 5, tc.sim.VIEW_H / tc.sim.TILE_PX + 5)
+    draw_tiles(w.grid, sight, cam, mut p, mut out, mut n)
     for d in w.fx.decals { if visible(cam, d.x, d.y) { p.sprite(mut out, mut n, decal_cell(d), d.x, d.y, 255) } }
-    for s in w.strays {
-        if s.mood is .Dead && visible(cam, s.x, s.y) { p.sprite(mut out, mut n, facing(if s.armour.class > 0 { tc.art.PLATED_DEAD } else { tc.art.STRAY_DEAD }, s.face), s.x, s.y, 255) }
+    for s in w.foes {
+        if s.mood is .Dead && visible(cam, s.x, s.y) { p.sprite(mut out, mut n, facing(sheet(s) + 4 * tc.art.COLS, s.face), s.x, s.y, 255) }
     }
     for k in w.pickups {
-        if visible(cam, k.x, k.y) {
-            let cell = match k.kind { .Grenades => tc.art.BOX_GRENADES, .Medkit => tc.art.BOX_MEDKIT, .Ammo => tc.art.BOX_AMMO, .Vest => tc.art.BOX_VEST }
+        // Loot is only shown while it is in sight.
+        if visible(cam, k.x, k.y) && sight.at(k.x / tc.sim.TILE, k.y / tc.sim.TILE) {
+            let cell = match k.kind { .Grenades => tc.art.BOX_GRENADES, .Medkit => tc.art.BOX_MEDKIT, .Ammo => tc.art.BOX_AMMO, .Vest => tc.art.BOX_VEST, .Medicine => tc.art.BOX_MEDICINE }
             p.sprite(mut out, mut n, fx + cell, k.x, k.y, 255)
         }
     }
-    for s in w.strays {
+    for s in w.foes {
         if s.mood is .Dead || !visible(cam, s.x, s.y) { continue }
-        p.sprite(mut out, mut n, fx + tc.art.SHADOW, s.x + 512, s.y + 768, 255)
-        let base = if s.hurt > 2 { tc.art.STRAY_FLASH } else { (if s.armour.stands() { tc.art.PLATED } else { tc.art.STRAY }) + s.walked / 7 % 4 * tc.art.COLS }
-        p.sprite(mut out, mut n, facing(base, s.face), s.x, s.y, 255)
+        let solid: i32 = if w.grid.sees(me.x, me.y, s.x, s.y) { 255 } else { FOE_FOGGED }
+        p.sprite(mut out, mut n, fx + tc.art.SHADOW, s.x + 512, s.y + 768, solid)
+        let base = if s.hurt > 2 { tc.art.STRAY_FLASH } else { sheet(s) + s.walked / 7 % 4 * tc.art.COLS }
+        p.sprite(mut out, mut n, facing(base, s.face), s.x, s.y, solid)
         // A blinking glint on the gun gives away that a shot is coming.
         if s.mood is .Aim && s.timer < 24 && s.timer / 4 % 2 == 0 {
             p.sprite(mut out, mut n, fx + tc.art.GLINT, s.x + s.face.x * 11 / 4, s.y + s.face.y * 11 / 4, 255)
         }
     }
-    let me = w.player
     if w.phase is .Dead {
         p.sprite(mut out, mut n, facing(tc.art.PLAYER_DEAD, me.aim), me.x, me.y, 255)
     } else {
@@ -189,6 +220,13 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
         for v in [t.x0, t.y0, t.x1, t.y1, 230 * t.life / tc.sim.TRACER_LIFE] { p.word(mut out, v) }
         lines += 1
     }
+    for s in w.foes {
+        // A marksman's line shows even when they are off the screen.
+        if !(s.kind is .Marksman && s.mood is .Aim) { continue }
+        let far = w.grid.trace(s.x, s.y, s.face, s.kind.info().sight * 256, .Shot, 0).dist
+        for v in [s.x, s.y, s.x + tc.math.along(s.face.x, far), s.y + tc.math.along(s.face.y, far), if s.timer <= s.kind.info().locks { -255 } else { -110 }] { p.word(mut out, v) }
+        lines += 1
+    }
     for b in w.bullets {
         // A short tail shows which way a round is going.
         let tail = std.num.min(b.travelled, 9 * 256)
@@ -209,12 +247,22 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
     let reach = tc.math.length(w.cam.x + w.aim.x - me.x, w.cam.y + w.aim.y - me.y) / 256
     let scatter: i32 = match gun.chamber { .Some(r) => r.info().scatter, .None => 0 }
     let gap = 3 + (w.rig.spread(moving) + scatter) * reach / tc.math.UNIT
+    let action = w.rig.action.id()
     let progress: i32 = if w.rig.action is .Ready { 0 } else { (w.rig.total - w.rig.timer) * 1024 / std.num.max(w.rig.total, 1) }
+    if me.using is .Some(m) {
+        action = 7 + m.id().to_i32()
+        progress = (m.ticks() - me.use_timer) * 1024 / m.ticks()
+    }
+    let next: i32 = match me.pouch.choose(me.body) { .Some(m) => m.id().to_i32(), .None => -1 }
     for v in [
         FRAME_VERSION.to_i32(), n, lines, cues, cam.x, cam.y, w.aim.x, w.aim.y,
-        phase, w.phase_ticks, me.hp, magazine(w.rig), me.grenades, w.kills, me.hurt, gap,
-        gun.kind.id(), tc.sim.mode_id(gun.mode), round_id(gun.chamber), w.rig.action.id(), progress, if gun.jammed { 1 } else { 0 }, w.rig.spare_count(), w.rig.loose_count(),
-        me.armour.class, me.armour.left * 100 / me.armour.full, gun.condition / 100, gun.kit, w.rig.aim, round_id(gun.prefer), 0, 0,
+        phase, w.phase_ticks, std.num.min(me.body.percent(0), me.body.percent(1)), magazine(w.rig), me.grenades, w.kills, me.hurt, gap,
+        gun.kind.id(), tc.sim.mode_id(gun.mode), round_id(gun.chamber), action, progress, if gun.jammed { 1 } else { 0 }, w.rig.spare_count(), w.rig.loose_count(),
+        me.armour.class, me.armour.left * 100 / me.armour.full, gun.condition / 100, gun.kit, w.rig.aim, round_id(gun.prefer),
+        me.body.percent(0), me.body.percent(1), me.body.percent(2), me.body.percent(3), me.body.percent(4),
+        me.body.light.to_i32(), me.body.heavy.to_i32(), me.body.broken.to_i32(), me.body.relief,
+        me.pouch.count[0], me.pouch.count[1], me.pouch.count[2], me.pouch.count[3], me.pouch.count[4],
+        next, if me.body.pain() { 1 } else { 0 }, 0, 0,
     ] { head.word(mut out, v) }
     p.at
 }

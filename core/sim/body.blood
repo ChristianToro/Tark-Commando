@@ -1,0 +1,181 @@
+/// Health in five zones, wounds, and the medicine that treats them. The player and every enemy have
+/// a body; only the player bleeds and heals.
+namespace tc.sim
+
+@derive(Copy, Eq, Show)
+pub enum Zone { Head, Thorax, Stomach, Arms, Legs }
+
+pub const ZONES: [Zone; 5] = [.Head, .Thorax, .Stomach, .Arms, .Legs]
+
+pub fn Zone.id(z: Zone) -> u64 { match z { .Head => 0, .Thorax => 1, .Stomach => 2, .Arms => 3, .Legs => 4 } }
+priv fn Zone.bit(z: Zone) -> u32 { match z { .Head => 1, .Thorax => 2, .Stomach => 4, .Arms => 8, .Legs => 16 } }
+
+/// Health per zone in the order of `ZONES`. Wounds are sets of zones, one bit each.
+@derive(Copy)
+pub struct Body {
+    pub hp: [i32; 5]
+    pub full: [i32; 5]
+    pub light: u32 = 0
+    pub heavy: u32 = 0
+    pub broken: u32 = 0
+    /// Ticks of painkiller left.
+    pub relief: i32 = 0
+}
+
+/// An unarmoured player dies to three to six weak pistol rounds: never fewer than three.
+priv const PLAYER_BODY: [i32; 5] = [45, 70, 50, 45, 50]
+
+/// Ticks per point lost. A light bleed stops short of killing.
+priv const HEAVY_EVERY: u64 = 40
+priv const LIGHT_EVERY: u64 = 150
+priv const LIGHT_LEAVES: i32 = 12
+priv const RELIEF: i32 = 3600
+priv const MEDKIT_HEALS: i32 = 90
+
+/// Chances out of 100 that a round which got into the body leaves a wound.
+priv const LIGHT_CHANCE: i32 = 30
+priv const HEAVY_CHANCE: i32 = 12
+priv const BREAK_CHANCE: i32 = 20
+
+pub fn Body.of(full: [i32; 5]) -> Body { Body { hp: full, full } }
+pub fn Body.player() -> Body { Body.of(PLAYER_BODY) }
+
+pub fn Body.dead(b: Body) -> bool { b.hp[0] <= 0 || b.hp[1] <= 0 }
+
+/// Takes damage in one zone. Half of what a limb or the stomach takes reaches the thorax, and all
+/// of it once that zone is gone, so there is no safe place to be shot.
+pub fn Body.hurt(mut b: Body, z: Zone, amount: i32) {
+    let i = z.id()
+    let taken = std.num.min(b.hp[i], amount)
+    b.hp[i] -= taken
+    if z is .Head | .Thorax { return }
+    b.hp[1] = std.num.max(b.hp[1] - (taken / 2 + amount - taken), 0)
+}
+
+/// Rolls for bleeding and broken bones after a round goes in.
+pub fn Body.wound(mut b: Body, z: Zone, mut rng: std.rand.Rng) {
+    let roll = rng.range_i32(0, 100)
+    if roll < HEAVY_CHANCE { b.heavy |= z.bit() } else if roll < HEAVY_CHANCE + LIGHT_CHANCE { b.light |= z.bit() }
+    if z is .Arms | .Legs && rng.range_i32(0, 100) < BREAK_CHANCE { b.broken |= z.bit() }
+}
+
+/// One tick of bleeding and painkillers wearing off.
+pub fn Body.step(mut b: Body, tick: u64) {
+    b.relief = std.num.max(b.relief - 1, 0)
+    if b.heavy != 0 && tick % HEAVY_EVERY == 0 { b.hp[1] = std.num.max(b.hp[1] - 1, 0) }
+    if b.light != 0 && tick % LIGHT_EVERY == 0 && b.hp[1] > LIGHT_LEAVES { b.hp[1] -= 1 }
+}
+
+/// Useless: broken, or shot to nothing.
+pub fn Body.crippled(b: Body, z: Zone) -> bool { b.hp[z.id()] <= 0 || b.broken & z.bit() != 0 }
+
+/// Anything that hurts enough to spoil aim and stop a sprint.
+pub fn Body.wrecked(b: Body) -> bool { b.crippled(.Arms) || b.crippled(.Legs) || b.crippled(.Stomach) }
+pub fn Body.pain(b: Body) -> bool { b.wrecked() && b.relief == 0 }
+
+pub fn Body.missing(b: Body) -> i32 {
+    let n: i32 = 0
+    for i in 0..5 { n += b.full[i] - b.hp[i] }
+    n
+}
+
+pub fn Body.percent(b: Body, i: u64) -> i32 { tc.math.clamp((b.hp[i] * 100 + b.full[i] - 1) / b.full[i], 0, 100) }
+
+@derive(Copy, Eq, Show)
+pub enum Med { Bandage, Tourniquet, Splint, Medkit, Painkillers }
+
+pub const MEDS: [Med; 5] = [.Bandage, .Tourniquet, .Splint, .Medkit, .Painkillers]
+
+pub fn Med.id(m: Med) -> u64 { match m { .Bandage => 0, .Tourniquet => 1, .Splint => 2, .Medkit => 3, .Painkillers => 4 } }
+
+/// Ticks it takes to use.
+pub fn Med.ticks(m: Med) -> i32 {
+    match m { .Bandage => 80, .Tourniquet => 60, .Splint => 130, .Medkit => 170, .Painkillers => 45 }
+}
+
+/// Medicine carried, in the order of `MEDS`. The grid inventory replaces it in M4.
+@derive(Copy)
+pub struct Pouch { pub count: [i32; 5] = [3, 1, 1, 1, 1] }
+
+pub const MED_MAX: i32 = 5
+
+pub fn Pouch.has(p: Pouch, m: Med) -> bool { p.count[m.id()] > 0 }
+
+pub fn Pouch.add(mut p: Pouch, m: Med, n: i32) { p.count[m.id()] = std.num.min(p.count[m.id()] + n, MED_MAX) }
+
+/// Whether this medicine would do anything for this body.
+pub fn Med.helps(m: Med, b: Body) -> bool {
+    match m {
+        .Bandage => b.light != 0,
+        .Tourniquet => b.heavy != 0,
+        .Splint => b.broken != 0,
+        .Medkit => b.heavy != 0 || b.missing() > 0,
+        .Painkillers => b.pain(),
+    }
+}
+
+/// What to use next: the most urgent need there is something for.
+pub fn Pouch.choose(p: Pouch, b: Body) -> Option<Med> {
+    if b.heavy != 0 && p.has(.Tourniquet) { return .Some(.Tourniquet) }
+    if b.heavy != 0 && p.has(.Medkit) { return .Some(.Medkit) }
+    let weak = b.percent(0) < 50 || b.percent(1) < 50
+    if weak && p.has(.Medkit) { return .Some(.Medkit) }
+    if b.light != 0 && p.has(.Bandage) { return .Some(.Bandage) }
+    if b.broken != 0 && p.has(.Splint) { return .Some(.Splint) }
+    if b.missing() >= 40 && p.has(.Medkit) { return .Some(.Medkit) }
+    if b.pain() && p.has(.Painkillers) { return .Some(.Painkillers) }
+    .None
+}
+
+/// Uses one up. Returns false, changing nothing, if there is none or it would do nothing.
+pub fn Pouch.treat(mut p: Pouch, m: Med, mut b: Body) -> bool {
+    if !p.has(m) || !m.helps(b) { return false }
+    p.count[m.id()] -= 1
+    match m {
+        .Bandage => { b.light = 0 }
+        .Tourniquet => { b.heavy = 0 }
+        .Splint => { b.broken = 0 }
+        .Painkillers => { b.relief = RELIEF }
+        .Medkit => {
+            b.heavy = 0
+            let left = MEDKIT_HEALS
+            // Vital zones first.
+            for i in [1u64, 0, 4, 3, 2] {
+                let add = std.num.min(left, b.full[i] - b.hp[i])
+                b.hp[i] += add
+                left -= add
+            }
+        }
+    }
+    true
+}
+
+/// Chances of hitting each zone, in the order of `ZONES`. Holding the sights steady (0..1024) up
+/// close triples the odds of a head hit; a hurried or distant shot keeps the gun's own weights.
+pub fn zone_weights(base: [i32; 5], steady: i32, dist: i32) -> [i32; 5] {
+    let near = tc.math.clamp(1024 - (dist / 256 - 60) * 1024 / 220, 0, 1024)
+    let w: [i32; 5] = [0, 0, 0, 0, 0]
+    // Scaled up so the bonus moves smoothly.
+    for i in 0..5 { w[i] = base[i] * 64 }
+    w[0] += base[0] * 128 * (steady * near / 1024) / 1024
+    w
+}
+
+pub fn weight_sum(w: [i32; 5]) -> i32 { w[0] + w[1] + w[2] + w[3] + w[4] }
+
+/// The zone a roll of 0..`weight_sum` lands on.
+pub fn zone_at(w: [i32; 5], roll: i32) -> Zone {
+    let left = roll
+    for i in 0..4 {
+        if left < w[i] { return ZONES[i] }
+        left -= w[i]
+    }
+    .Legs
+}
+
+pub fn Body.hash(b: Body, seed: u64) -> u64 {
+    let h = seed
+    for i in 0..5 { h = tc.math.mix_i32(h, b.hp[i]) }
+    for v in [b.light, b.heavy, b.broken] { h = tc.math.mix(h, v.to_u64()) }
+    tc.math.mix_i32(h, b.relief)
+}

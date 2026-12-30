@@ -55,6 +55,7 @@ priv fn layers(id: u32) -> Vec<Layer> {
         19 => [Layer { ms: 40, noise: 32, soft: 3, tone: 14, from: 800, to: 520 }, Layer { at: 420, ms: 45, noise: 42, soft: 2, tone: 16, from: 900, to: 600 }],
         20 => [Layer { ms: 120, noise: 50, soft: 7 }, Layer { at: 110, ms: 35, noise: 34, soft: 2, tone: 14, from: 900, to: 600 }],
         21 => [Layer { ms: 40, noise: 60, soft: 2 }, Layer { ms: 130, tone: 34, from: 1250, to: 950 }],
+        22 => [Layer { ms: 90, noise: 70, soft: 4 }, Layer { at: 150, ms: 160, noise: 60, soft: 3, tone: 8, from: 500, to: 300 }],
         _ => [],
     }
 }

@@ -5,7 +5,7 @@ const AIM = 2048;
 const KEYS = {
   KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8,
   ShiftLeft: 16, ShiftRight: 16, Space: GRENADE, KeyG: GRENADE, KeyR: 128, Enter: 256,
-  KeyB: 512, KeyT: 1024, KeyV: 4096, KeyX: 8192,
+  KeyB: 512, KeyT: 1024, KeyV: 4096, KeyX: 8192, KeyH: 131072,
   // Guns 1 to 6, as a number in bits 14 to 16.
   Digit1: 1 << 14, Digit2: 2 << 14, Digit3: 3 << 14, Digit4: 4 << 14, Digit5: 5 << 14, Digit6: 6 << 14,
 };

@@ -1,4 +1,4 @@
-/// A scripted player. It follows the shortest open route to the exit and shoots what it can see,
+/// A scripted player. It follows the shortest open route to the exit and shoots what it can see, treats its wounds,
 /// using only the same inputs a person has. Tests and recorded raids are driven by it.
 namespace tc.bot
 
@@ -78,11 +78,11 @@ priv fn Bot.choose(b: Bot, w: tc.sim.World) -> u32 {
 pub fn Bot.input(b: Bot, w: tc.sim.World) -> tc.sim.Input {
     let p = w.player
     let gun = w.rig.guns[w.rig.held]
-    let foe: Option<tc.sim.Stray> = .None
+    let foe: Option<tc.sim.Foe> = .None
     let nearest: i32 = 230 * 256
     let close: i32 = 0
     if b.fights {
-        for s in w.strays {
+        for s in w.foes {
             if s.mood is .Dead { continue }
             let d = tc.math.length(s.x - p.x, s.y - p.y)
             if d < 120 * 256 { close += 1 }
@@ -108,6 +108,9 @@ pub fn Bot.input(b: Bot, w: tc.sim.World) -> tc.sim.Input {
         let level = (s.x - p.x).abs() > (s.y - p.y).abs()
         buttons |= if level { if left { tc.sim.BTN_UP } else { tc.sim.BTN_DOWN } } else { if left { tc.sim.BTN_LEFT } else { tc.sim.BTN_RIGHT } }
         if close >= 2 && nearest > 60 * 256 && nearest < tc.sim.THROW_RANGE && w.grenades.is_empty() && w.tick % 8 == 0 { buttons |= tc.sim.BTN_GRENADE }
+    } else if p.using.is_some() || p.pouch.choose(p.body).is_some() {
+        // Nobody to shoot: stop and treat the worst wound.
+        if w.tick % 2 == 0 { buttons |= tc.sim.BTN_HEAL }
     } else {
         // A dead zone stops it jittering across the tile centre.
         if gx > 512 { buttons |= tc.sim.BTN_RIGHT }
@@ -129,7 +132,7 @@ pub fn play(seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc
 /// The same, with a favourite gun: 1..6.
 pub fn play_with(gun: u32, seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
     let w = tc.sim.World.new(seed)
-    if !fights { w.strays.clear() }
+    if !fights { w.foes.clear() }
     let bot = Bot.new(w.grid, fights)
     bot.gun = gun
     while w.phase is .Playing && w.tick < limit {

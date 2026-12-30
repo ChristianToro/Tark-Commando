@@ -5,6 +5,7 @@ namespace tc.sim
 priv const HEAT_MAX: i32 = 95
 priv const HEAT_COOL: i32 = 2
 priv const SPREAD_MOVING: i32 = 18
+priv const SPREAD_SORE: i32 = 16
 /// A click just before the gun is ready still counts.
 priv const QUEUE: i32 = 8
 priv const BURST: i32 = 3
@@ -100,6 +101,8 @@ pub struct Rig {
     pub burst: i32 = 0
     /// Ticks left of knowing how full the magazine is.
     pub known: i32 = 0
+    /// Bad arms or pain: the gun wanders and comes up slowly. Set from the player's body each tick.
+    pub sore: bool = false
 }
 
 /// What one tick did.
@@ -193,7 +196,13 @@ pub fn Rig.loose_count(r: Rig) -> i32 {
 pub fn Rig.spread(r: Rig, moving: bool) -> i32 {
     let s = r.guns[r.held].stats
     let sway: i32 = if moving { SPREAD_MOVING * (AIMED - r.aim / 2) / AIMED } else { 0 }
-    s.spread + s.hip * (AIMED - r.aim) / AIMED + r.heat + sway
+    s.spread + s.hip * (AIMED - r.aim) / AIMED + r.heat + sway + (if r.sore { SPREAD_SORE } else { 0 })
+}
+
+/// How well placed a shot fired now is, 0..1024: sights up, gun settled, standing still.
+pub fn Rig.steady(r: Rig, moving: bool) -> i32 {
+    let s = r.aim * (HEAT_MAX - r.heat) / HEAT_MAX
+    if moving || r.sore { s / 2 } else { s }
 }
 
 /// The magazine a reload would pick: the preferred round first, then the fullest.
@@ -374,7 +383,7 @@ pub fn Rig.step(mut r: Rig, buttons: u32, pressed: u32, mut rng: std.rand.Rng) -
     r.queued = if pressed & BTN_FIRE != 0 { QUEUE } else { std.num.max(r.queued - 1, 0) }
     // Sights come down for anything that needs both hands.
     let steady = buttons & BTN_AIM != 0 && r.action is .Ready
-    r.aim = tc.math.approach(r.aim, if steady { AIMED } else { 0 }, AIMED / r.guns[r.held].aim_ticks() + 1)
+    r.aim = tc.math.approach(r.aim, if steady { AIMED } else { 0 }, AIMED / (r.guns[r.held].aim_ticks() * (if r.sore { 2 } else { 1 })) + 1)
 
     let slot = (buttons >> GUN_SHIFT & 7).to_u64()
     let fresh = pressed >> GUN_SHIFT & 7 != 0
@@ -460,6 +469,6 @@ pub fn Rig.hash(r: Rig, seed: u64) -> u64 {
     for m in r.spares { h = hash_mag(h, m) }
     h = tc.math.mix(h, r.loose.len())
     for x in r.loose { h = tc.math.mix_i32(h, x.id()) }
-    for v in [r.action.id(), r.timer, r.total, r.cooldown, r.heat, r.aim, r.queued, r.burst, r.known] { h = tc.math.mix_i32(h, v) }
+    for v in [r.action.id(), r.timer, r.total, r.cooldown, r.heat, r.aim, r.queued, r.burst, r.known, if r.sore { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
     h
 }

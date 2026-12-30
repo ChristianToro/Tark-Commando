@@ -1,8 +1,8 @@
 // Wraps the tc_* exports. Runs unchanged in the browser and in Node, so tests use the real one.
 
 export const INPUT_BYTES = 12;
-const FRAME_VERSION = 3;
-const SOUNDS = 22;
+const FRAME_VERSION = 4;
+const SOUNDS = 23;
 
 export class Game {
   static async load(bytes, seed = 1n) {
@@ -31,10 +31,12 @@ export class Game {
   // Views die whenever memory grows, so make them right before use.
   view(ptr, size) { return new DataView(this.x.memory.buffer, ptr, size); }
 
-  open(seed) {
+  // `crowd` opens the stress test with that many enemies.
+  open(seed, crowd = 0) {
     if (this.handle) this.close();
     this.view(this.inputPtr, INPUT_BYTES).setBigUint64(0, seed, true);
-    this.handle = this.x.tc_open(this.inputPtr, 8);
+    this.view(this.inputPtr, INPUT_BYTES).setUint32(8, crowd, true);
+    this.handle = this.x.tc_open(this.inputPtr, INPUT_BYTES);
     if (!this.handle) throw new Error('tc_open failed');
   }
 

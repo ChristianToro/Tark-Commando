@@ -1,0 +1,177 @@
+/// Scenarios: one or two enemies in a small room, and what they should do.
+namespace tc.sim
+
+/// A wall across the middle with a way round on the right. The enemy starts above it.
+priv const SPLIT: [str; 12] = [
+    "################", "#..............#", "#..............#", "#...?..........#", "#..............#", "#rrrrrrrrrrr...#",
+    "#rrrrrrrrrrr...#", "#..............#", "#..............#", "#...P..........#", "#..............#", "################",
+]
+
+priv const OPEN: [str; 12] = [
+    "################", "#..............#", "#.......?......#", "#..............#", "#..............#", "#...rr....rr...#",
+    "#...rr....rr...#", "#..............#", "#..............#", "#..............#", "#.......P......#", "################",
+]
+
+/// Fills the `?` with an enemy's letter.
+priv fn scene(rows: [str; 12], foe: str) -> World {
+    let filled: Vec<str> = []
+    for r in rows { filled.push(r.replace("?", foe)) }
+    room(filled)
+}
+
+/// Whether the first enemy does this within `ticks`, with the player standing still.
+priv fn comes_to(mut w: World, mood: Mood, ticks: u64) -> bool {
+    for _ in 0..ticks {
+        if w.foes[0].mood == mood { return true }
+        hold(mut w, 0, 1)
+    }
+    false
+}
+
+test "hears a shot and goes to look" {
+    for foe in ["S", "R", "C"] {
+        let w = scene(SPLIT, foe)
+        w.make_noise(tile_center(13), tile_center(8), 400 * PX)
+        assert w.foes[0].mood is .Investigate
+        // Keep out of the way, so nothing but the noise draws it.
+        w.player.x = tile_center(1)
+        w.player.y = tile_center(10)
+        let near: i32 = std.i32.MAX
+        for _ in 0..1200 {
+            hold(mut w, 0, 1)
+            near = std.num.min(near, tc.math.length(w.foes[0].x - tile_center(13), w.foes[0].y - tile_center(8)))
+        }
+        // Round the wall, to where the shot was.
+        assert near < 3 * TILE
+    }
+}
+
+test "out of earshot, nobody stirs" {
+    let w = scene(SPLIT, "S")
+    w.make_noise(w.player.x, w.player.y, 60 * PX)
+    assert w.foes[0].mood is .Patrol
+}
+
+test "loses sight, goes to the last place it saw you, and searches" {
+    let w = scene(OPEN, "S")
+    w.player.body.hp = [9000, 9000, 9000, 9000, 9000]
+    assert comes_to(mut w, .Engage, 5)
+    // Step out of the world, as far as it can tell.
+    let last = tc.math.Vec2 { x: w.player.x, y: w.player.y }
+    w.grid.tiles[(1 * w.grid.w + 1).to_u64()] = T_GRAVEL
+    for t in [(2i32, 1i32), (1, 2), (2, 2)] { w.grid.tiles[(t.1 * w.grid.w + t.0).to_u64()] = T_WALL }
+    w.player.x = tile_center(1)
+    w.player.y = tile_center(1)
+    assert comes_to(mut w, .Search, 1500)
+    assert tc.math.length(w.foes[0].x - last.x, w.foes[0].y - last.y) < 3 * TILE
+    // And gives up in the end.
+    assert comes_to(mut w, .Patrol, 600)
+}
+
+test "comes back out fighting when it finds you" {
+    let w = scene(SPLIT, "S")
+    w.make_noise(w.player.x, w.player.y, 400 * PX)
+    assert comes_to(mut w, .Aim, 1500)
+}
+
+test "patrols stay out of walls and near where they began" (seed: u64) {
+    let w = scene(SPLIT, "R")
+    w.rng = std.rand.seeded(seed)
+    w.foes[0].timer = 1
+    let x = w.foes[0].x
+    let y = w.foes[0].y
+    let moved = false
+    for _ in 0..3000 {
+        hold(mut w, 0, 1)
+        assert !w.grid.hits_body(w.foes[0].x, w.foes[0].y, BODY_HALF)
+        if !(w.foes[0].mood is .Patrol) { break }
+        if tc.math.length(w.foes[0].x - x, w.foes[0].y - y) > TILE { moved = true }
+    }
+    assert moved
+}
+
+test "raiders take cover where you can't see them, and flank" {
+    let covered: i32 = 0
+    let flanked: i32 = 0
+    for seed: u64 in 0..12 {
+        let w = scene(OPEN, "R")
+        w.rng = std.rand.seeded(seed)
+        w.player.body.hp = [90_000, 90_000, 90_000, 90_000, 90_000]
+        let was: Mood = .Patrol
+        for _ in 0..1500 {
+            hold(mut w, 0, 1)
+            let f = w.foes[0]
+            if f.mood is .Flank && !(was is .Flank) { flanked += 1 }
+            if f.mood is .Cover && !w.grid.sees(w.player.x, w.player.y, f.x, f.y) { covered += 1 }
+            was = f.mood
+        }
+    }
+    assert covered > 60 && flanked >= 4
+}
+
+test "strays panic, custodians don't" {
+    let fled: i32 = 0
+    for seed: u64 in 0..20 {
+        for foe in ["S", "C"] {
+            let w = scene(OPEN, foe)
+            w.rng = std.rand.seeded(seed)
+            w.hurt_foe(0, .Legs, 5, AHEAD_VEC)
+            if w.foes[0].mood is .Flee {
+                fled += 1
+                assert foe == "S"
+            }
+        }
+    }
+    assert fled >= 3 && fled <= 12
+}
+
+test "nests never move, whatever happens" {
+    let w = scene(OPEN, "N")
+    let x = w.foes[0].x
+    let y = w.foes[0].y
+    w.hurt_foe(0, .Legs, 5, AHEAD_VEC)
+    hold(mut w, 0, 900)
+    assert w.foes[0].x == x && w.foes[0].y == y && w.phase is .Dead
+}
+
+test "a marksman's aim locks before the shot, so moving late still works" {
+    let w = scene(OPEN, "M")
+    assert comes_to(mut w, .Aim, 400)
+    let info = tc.content.FoeKind.Marksman.info()
+    assert w.foes[0].timer >= 60
+    while w.foes[0].mood is .Aim && w.foes[0].timer > info.locks { hold(mut w, BTN_RIGHT, 1) }
+    let locked = w.foes[0].face
+    while w.foes[0].mood is .Aim { hold(mut w, BTN_RIGHT, 1) }
+    assert w.foes[0].face == locked
+    hold(mut w, BTN_RIGHT, 40)
+    assert w.player.body.missing() == 0
+}
+
+test "a custodian shrugs off pistol fire to the head and chest" {
+    let w = scene(OPEN, "C")
+    let ball = tc.content.Round.NineBall.info()
+    for z in [Zone.Head, .Thorax] { w.shoot_foe(0, ball, AHEAD_VEC, z) }
+    assert !(w.foes[0].mood is .Dead)
+    let s = scene(OPEN, "S")
+    s.shoot_foe(0, ball, AHEAD_VEC, .Head)
+    assert s.foes[0].mood is .Dead
+}
+
+test "routes go round walls and give up when there is no way" {
+    let w = scene(SPLIT, "S")
+    let f = w.foes[0]
+    assert w.nav.route(w.grid, f.x, f.y, w.player.x, w.player.y) is .Some(_)
+    for ty: i32 in 5..7 { for tx: i32 in 12..15 { w.grid.tiles[(ty * w.grid.w + tx).to_u64()] = T_WALL } }
+    assert w.nav.route(w.grid, f.x, f.y, w.player.x, w.player.y).is_none()
+}
+
+test "a crowd stays out of walls and off each other's budget" {
+    let w = World.crowd(3, 60)
+    assert w.foes.len() == 60
+    for _ in 0..400 {
+        hold(mut w, BTN_FIRE, 1)
+        assert w.nav.left >= 0
+    }
+    for f in w.foes { assert !w.grid.hits_body(f.x, f.y, BODY_HALF) }
+    assert w.phase is .Playing
+}
