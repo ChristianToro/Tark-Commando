@@ -7,7 +7,7 @@ test "Freight Yard is well formed" {
         if line.is_empty() { continue }
         if width == 0 { width = line.len() }
         assert line.len() == width
-        for i in 0..line.len() { assert ".,=E#rbxsfGPSgm".contains(line[i..i + 1]) }
+        for i in 0..line.len() { assert ".,=E#rbxsfGPSAgmav".contains(line[i..i + 1]) }
     }
     let g = level.grid
     assert g.w * 16 >= tc.sim.VIEW_W && g.h * 16 >= tc.sim.VIEW_H

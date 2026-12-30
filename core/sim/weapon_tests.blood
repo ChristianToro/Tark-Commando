@@ -1,0 +1,207 @@
+namespace tc.sim
+
+/// Steps the rig alone, returning how many rounds were fired.
+priv fn work(mut r: Rig, mut rng: std.rand.Rng, buttons: u32, ticks: i32) -> i32 {
+    let fired: i32 = 0
+    for t: i32 in 0..ticks {
+        let tell = r.step(buttons, if t == 0 { buttons } else { 0 }, mut rng)
+        if tell.shot.is_some() {
+            fired += 1
+            r.kick()
+        }
+    }
+    fired
+}
+
+priv fn holding(slot: u32) -> Rig {
+    let r = Rig.sampler()
+    let rng = std.rand.seeded(1)
+    let _ = work(mut r, mut rng, slot << GUN_SHIFT, 60)
+    r
+}
+
+priv fn total(r: Rig) -> i32 {
+    let n: i32 = 0
+    for round in tc.content.ROUNDS { n += r.count(round) }
+    n
+}
+
+/// No magazine is overfull, none holds the wrong calibre, and chambers match their guns.
+priv fn check_rig(r: Rig) {
+    for m in r.spares { check_magazine(m) }
+    for g in r.guns {
+        check_magazine(g.mag)
+        assert g.mag.gun == g.kind
+        if g.chamber is .Some(c) { assert c.info().calibre == g.kind.info().calibre && !g.jammed }
+    }
+}
+
+priv fn check_magazine(m: Magazine) {
+    assert m.count() <= m.capacity
+    for x in m.rounds { assert x.info().calibre == m.gun.info().calibre }
+}
+
+test "rounds are never created or lost, whatever is pressed" (seed: u64) {
+    let r = Rig.sampler()
+    let rng = std.rand.seeded(seed)
+    let keys = std.rand.seeded(seed + 500)
+    // Worn guns, so jams and their clearing are part of it.
+    for g in mut r.guns { g.condition = 2_000 }
+    let start: Vec<i32> = [r.count(x) for x in tc.content.ROUNDS]
+    let fired: Vec<i32> = Vec.filled<i32>(tc.content.ROUNDS.len(), 0)
+    let prev: u32 = 0
+    let buttons: u32 = 0
+    let jams: i32 = 0
+    for t in 0..12_000 {
+        if t % 9 == 0 {
+            // Mostly fire and reload, so magazines run down and get swapped.
+            buttons = match keys.below(12) {
+                0 | 1 | 2 | 3 => BTN_FIRE, 4 => BTN_FIRE | BTN_AIM, 5 | 6 => BTN_RELOAD, 7 => BTN_AMMO,
+                8 => BTN_MODE, 9 => BTN_KIT, 10 => keys.range_i32(0, 8).to_u32() << GUN_SHIFT, _ => 0,
+            }
+        }
+        // Sometimes long enough to let an action finish.
+        if t % 400 > 280 { buttons = 0 }
+        let tell = r.step(buttons, buttons & (prev ^ 0xffff_ffff), mut rng)
+        prev = buttons
+        if tell.shot is .Some(x) { fired[x.id().to_u64()] += 1 }
+        if tell.jam { jams += 1 }
+        if t % 20 == 0 {
+            check_rig(r)
+            for i in 0..start.len() { assert r.count(tc.content.ROUNDS[i]) + fired[i] == start[i] }
+        }
+    }
+    let shots: i32 = 0
+    for n in fired { shots += n }
+    assert shots > 60 && jams > 0
+}
+
+test "a mod changes only the stats it lists" {
+    for k in tc.content.GUNS {
+        let bare = k.info().stats
+        assert k.stats(tc.content.Mods {}) == bare
+        for m in tc.content.MODS {
+            let a = tc.content.Mods {}
+            assert a.attach(m, k) == m.fits(k)
+            if !m.fits(k) {
+                assert k.stats(a) == bare
+                continue
+            }
+            let with = k.stats(a)
+            for stat in tc.content.STATS {
+                let listed: i32 = 0
+                for c in m.changes() { if c.0 == stat { listed = c.1 } }
+                let moved = with.get(stat) - bare.get(stat)
+                // Listed stats move, and in the listed direction. All others stay put.
+                assert (listed > 0 && moved > 0) || (listed < 0 && moved < 0) || (listed == 0 && moved == 0)
+            }
+        }
+    }
+}
+
+test "each slot holds one mod, and every kit leaves a working gun" {
+    let a = tc.content.Mods {}
+    assert a.attach(.Brake, .Smg) && a.attach(.Suppressor, .Smg)
+    assert a.muzzle == .Some(.Suppressor)
+    for k in tc.content.GUNS {
+        for id: i32 in 0..tc.content.KITS {
+            let s = k.stats(tc.content.kit(id, k))
+            for stat in tc.content.STATS { assert s.get(stat) > 0 }
+            assert s.ergonomics <= 100
+        }
+    }
+}
+
+test "a reload keeps the chambered round, and an empty one takes longer" {
+    let rng = std.rand.seeded(1)
+    let r = holding(2)
+    let fresh = Rig.sampler()
+    assert r.held == 1 && fresh.held == 1
+    assert work(mut r, mut rng, BTN_FIRE, 30) == 5
+    let before = total(r)
+    let _ = work(mut r, mut rng, BTN_RELOAD, 100)
+    let g = r.guns[1].mag.count()
+    assert g == 30 && r.guns[1].chamber.is_some() && total(r) == before
+    // Run it dry: 31 rounds, then it reloads by itself, with extra time to rack.
+    let shots = work(mut r, mut rng, BTN_FIRE, 31 * 6 + 1)
+    assert shots == 31 && r.action is .Swap
+    assert r.total == r.guns[1].stats.reload + RACK
+}
+
+test "the pump gun loads shell by shell and can fire part way through" {
+    let rng = std.rand.seeded(1)
+    let r = holding(3)
+    for _ in 0..5 { let _ = work(mut r, mut rng, BTN_FIRE, 45) }
+    assert r.guns[2].mag.count() == 1
+    let _ = work(mut r, mut rng, BTN_RELOAD, 70)
+    assert r.action is .Insert && r.guns[2].mag.count() == 3
+    assert work(mut r, mut rng, BTN_FIRE, 2) == 1
+    // Ask for slugs: they go in on top.
+    let _ = work(mut r, mut rng, 0, 45)
+    let _ = work(mut r, mut rng, BTN_AMMO, 40)
+    assert r.guns[2].prefer == .Some(.Slug) && r.guns[2].mag.top() == .Some(.Slug)
+}
+
+test "fire modes: one, three, or as long as you hold" {
+    let rng = std.rand.seeded(1)
+    let r = holding(4)
+    assert r.guns[3].mode is .Auto
+    r.guns[3].condition = CONDITION_MAX
+    assert work(mut r, mut rng, BTN_FIRE, 50) == 10
+    let _ = work(mut r, mut rng, BTN_MODE, 10)
+    assert r.guns[3].mode is .Burst && work(mut r, mut rng, BTN_FIRE, 60) == 3
+    let _ = work(mut r, mut rng, BTN_MODE, 10)
+    assert r.guns[3].mode is .Semi && work(mut r, mut rng, BTN_FIRE, 60) == 1
+    let _ = work(mut r, mut rng, BTN_MODE, 10)
+    assert r.guns[3].mode is .Auto
+}
+
+test "worn guns jam, sound ones don't, and a jam must be cleared" {
+    let rng = std.rand.seeded(3)
+    let r = holding(2)
+    assert r.guns[1].jam_chance() == 0
+    r.guns[1].condition = 0
+    let ticks: i32 = 0
+    while !r.guns[1].jammed && ticks < 3000 {
+        let _ = work(mut r, mut rng, BTN_FIRE, 1)
+        ticks += 1
+    }
+    assert r.guns[1].jammed && r.guns[1].chamber.is_none()
+    let before = total(r)
+    assert work(mut r, mut rng, BTN_FIRE, 60) == 0
+    let _ = work(mut r, mut rng, BTN_RELOAD, CLEAR + 5)
+    assert !r.guns[1].jammed && total(r) == before && work(mut r, mut rng, BTN_FIRE, 2) == 1
+}
+
+test "aiming tightens shots, sooner on handier guns" {
+    let rng = std.rand.seeded(1)
+    let pistol = holding(1)
+    let rifle = holding(6)
+    assert pistol.guns[0].aim_ticks() < rifle.guns[5].aim_ticks()
+    let hip = rifle.spread(true)
+    let _ = work(mut rifle, mut rng, BTN_AIM, 10)
+    let part = rifle.spread(true)
+    let _ = work(mut rifle, mut rng, BTN_AIM, 40)
+    assert rifle.aim == AIMED && rifle.spread(true) < part && part < hip
+    // Reloading takes the sights down.
+    let _ = work(mut rifle, mut rng, BTN_AIM | BTN_CHECK, 40)
+    assert rifle.aim == 0
+}
+
+test "the magazine is a mystery until it is checked" {
+    let rng = std.rand.seeded(1)
+    let r = holding(2)
+    assert r.known == 0
+    let _ = work(mut r, mut rng, BTN_CHECK, CHECK)
+    assert r.known == 0
+    let _ = work(mut r, mut rng, 0, 1)
+    assert r.known == REMEMBER
+}
+
+test "a smaller magazine spills what it can't hold" {
+    let r = holding(2)
+    let before = total(r)
+    r.refit(2)
+    assert r.guns[1].mag.count() == 21 && r.loose_count() > 0 && total(r) == before
+    check_rig(r)
+}

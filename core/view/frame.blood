@@ -1,16 +1,20 @@
 /// World -> packed draw list, all little-endian 32-bit words.
 ///
-/// Header (16 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
-///   phase ticks, health, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 reloading),
-///   grenades, kills, hurt ticks, aim spread.
+/// Header (32 words): version, sprites, lines, cues, camera x y, aim x y (on screen), phase,
+///   phase ticks, health, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 unknown),
+///   grenades, kills, hurt ticks, crosshair gap in pixels, gun, fire mode (0 semi, 1 burst, 2 auto),
+///   round chambered or -1, action (`Action.id`), its progress 0..1024, jammed, spare magazines,
+///   loose rounds, armour class, armour left in percent, gun condition in percent, kit, sights
+///   0..1024, preferred round or -1, two spare.
+///   Gun, round and kit numbers index the names in `catalogue`.
 /// Sprite (4 words): atlas cell, x, y, alpha 0..255. In draw order.
 /// Line (5 words): x0, y0, x1, y1, alpha.
 /// Cue (4 words): sequence number, sound id, x, y.
 /// Positions are world coordinates in 1/256 px unless noted.
 namespace tc.view
 
-pub const FRAME_VERSION: u32 = 2
-pub const HEADER_BYTES: u64 = 64
+pub const FRAME_VERSION: u32 = 3
+pub const HEADER_BYTES: u64 = 128
 
 /// Writes while there is room and keeps counting when there isn't.
 @derive(Copy)
@@ -116,10 +120,19 @@ priv fn puff_look(p: tc.sim.Particle) -> (i32, i32) {
 
 priv fn facing(base: i32, v: tc.math.Vec2) -> i32 { base + tc.math.dir32(v).to_i32() }
 
-/// What a quick look at the magazine tells you. There is no exact count.
-priv fn magazine(p: tc.sim.Player) -> i32 {
-    if p.reload > 0 { 4 } else if p.rounds == 0 { 3 } else if p.rounds * 4 <= tc.sim.MAG_SIZE { 2 }
-    else if p.rounds * 3 <= tc.sim.MAG_SIZE * 2 { 1 } else { 0 }
+/// How full the magazine is, if the player has reason to know.
+priv fn magazine(r: tc.sim.Rig) -> i32 {
+    let g = r.guns[r.held]
+    if g.chamber.is_none() && !g.jammed { 3 } else if r.known > 0 { g.mag.feel() } else { 4 }
+}
+
+priv fn round_id(r: Option<tc.content.Round>) -> i32 { match r { .Some(x) => x.id(), .None => -1 } }
+
+/// Names for the numbers in a frame, as JSON, so the shell keeps no list of its own.
+pub fn catalogue() -> str {
+    let guns = std.text.join([g.name() for g in tc.content.GUNS], "\",\"")
+    let rounds = std.text.join([r.name() for r in tc.content.ROUNDS], "\",\"")
+    "{\"guns\":[\"$guns\"],\"rounds\":[\"$rounds\"],\"kits\":[\"bare\",\"assault kit\",\"quiet kit\"]}"
 }
 
 /// Writes the frame and returns its size. If that is more than `out` holds, the contents are
@@ -132,18 +145,18 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
     draw_tiles(w.grid, cam, mut p, mut out, mut n)
     for d in w.fx.decals { if visible(cam, d.x, d.y) { p.sprite(mut out, mut n, decal_cell(d), d.x, d.y, 255) } }
     for s in w.strays {
-        if s.mood is .Dead && visible(cam, s.x, s.y) { p.sprite(mut out, mut n, facing(tc.art.STRAY_DEAD, s.face), s.x, s.y, 255) }
+        if s.mood is .Dead && visible(cam, s.x, s.y) { p.sprite(mut out, mut n, facing(if s.armour.class > 0 { tc.art.PLATED_DEAD } else { tc.art.STRAY_DEAD }, s.face), s.x, s.y, 255) }
     }
     for k in w.pickups {
         if visible(cam, k.x, k.y) {
-            let cell = match k.kind { .Grenades => tc.art.BOX_GRENADES, .Medkit => tc.art.BOX_MEDKIT }
+            let cell = match k.kind { .Grenades => tc.art.BOX_GRENADES, .Medkit => tc.art.BOX_MEDKIT, .Ammo => tc.art.BOX_AMMO, .Vest => tc.art.BOX_VEST }
             p.sprite(mut out, mut n, fx + cell, k.x, k.y, 255)
         }
     }
     for s in w.strays {
         if s.mood is .Dead || !visible(cam, s.x, s.y) { continue }
         p.sprite(mut out, mut n, fx + tc.art.SHADOW, s.x + 512, s.y + 768, 255)
-        let base = if s.hurt > 2 { tc.art.STRAY_FLASH } else { tc.art.STRAY + s.walked / 7 % 4 * tc.art.COLS }
+        let base = if s.hurt > 2 { tc.art.STRAY_FLASH } else { (if s.armour.stands() { tc.art.PLATED } else { tc.art.STRAY }) + s.walked / 7 % 4 * tc.art.COLS }
         p.sprite(mut out, mut n, facing(base, s.face), s.x, s.y, 255)
         // A blinking glint on the gun gives away that a shot is coming.
         if s.mood is .Aim && s.timer < 24 && s.timer / 4 % 2 == 0 {
@@ -190,10 +203,18 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
 
     let head = Pen { at: 0 }
     let phase: i32 = match w.phase { .Playing => 0, .Dead => 1, .Out => 2 }
-    let spread = 4 + me.heat / 9 + (if me.vx != 0 || me.vy != 0 { 2 } else { 0 })
+    let gun = w.rig.guns[w.rig.held]
+    let moving = me.vx != 0 || me.vy != 0
+    // The gap is how far a shot could land from the crosshair, at the distance it points to.
+    let reach = tc.math.length(w.cam.x + w.aim.x - me.x, w.cam.y + w.aim.y - me.y) / 256
+    let scatter: i32 = match gun.chamber { .Some(r) => r.info().scatter, .None => 0 }
+    let gap = 3 + (w.rig.spread(moving) + scatter) * reach / tc.math.UNIT
+    let progress: i32 = if w.rig.action is .Ready { 0 } else { (w.rig.total - w.rig.timer) * 1024 / std.num.max(w.rig.total, 1) }
     for v in [
         FRAME_VERSION.to_i32(), n, lines, cues, cam.x, cam.y, w.aim.x, w.aim.y,
-        phase, w.phase_ticks, me.hp, magazine(me), me.grenades, w.kills, me.hurt, spread,
+        phase, w.phase_ticks, me.hp, magazine(w.rig), me.grenades, w.kills, me.hurt, gap,
+        gun.kind.id(), tc.sim.mode_id(gun.mode), round_id(gun.chamber), w.rig.action.id(), progress, if gun.jammed { 1 } else { 0 }, w.rig.spare_count(), w.rig.loose_count(),
+        me.armour.class, me.armour.left * 100 / me.armour.full, gun.condition / 100, gun.kit, w.rig.aim, round_id(gun.prefer), 0, 0,
     ] { head.word(mut out, v) }
     p.at
 }

@@ -10,6 +10,8 @@ pub const STRAY_DEAD: i32 = 320
 pub const PLAYER_DEAD: i32 = 352
 pub const TILES: i32 = 384
 pub const FX: i32 = 416
+pub const PLATED: i32 = 448
+pub const PLATED_DEAD: i32 = 576
 
 // Offsets from TILES.
 pub const GRAVEL: i32 = 0
@@ -43,12 +45,16 @@ pub const BULLET: i32 = 24
 pub const BOX_GRENADES: i32 = 25
 pub const BOX_MEDKIT: i32 = 26
 pub const GLINT: i32 = 27
+pub const BOX_AMMO: i32 = 28
+pub const BOX_VEST: i32 = 29
 
 @derive(Copy)
 priv struct Look { coat: u32, vest: u32, head: u32, gun: u32, long: i32 }
 
 priv const CONTRACTOR: Look = Look { coat: 0x6f7550, vest: 0x3f4634, head: 0x8a8c62, gun: 0x777d7c, long: 21 }
 priv const DRIFTER: Look = Look { coat: 0x6b4a36, vest: 0x47352b, head: 0xb08a68, gun: 0x85786a, long: 19 }
+/// A drifter in a helmet and steel plates: pale grey, so nobody wastes pistol rounds by mistake.
+priv const PLATE: Look = Look { coat: 0x8b9296, vest: 0x596066, head: 0xb9c0c2, gun: 0x85786a, long: 19 }
 
 priv fn oval(u: i32, v: i32, cu: i32, cv: i32, ru: i32, rv: i32) -> bool {
     let a = u - cu
@@ -202,6 +208,13 @@ priv fn Canvas.effects(mut c: Canvas) {
     c.rect(FX + BOX_MEDKIT, 11, 9, 2, 6, 0xa32a22)
     c.rect(FX + BOX_MEDKIT, 9, 11, 6, 2, 0xa32a22)
     c.outline(FX + BOX_MEDKIT, 0x14130f)
+    c.rect(FX + BOX_AMMO, 6, 8, 12, 9, 0x6b5a35)
+    for i: i32 in 0..4 { c.rect(FX + BOX_AMMO, 7 + i * 3, 10, 2, 5, 0xd9b24e) }
+    c.outline(FX + BOX_AMMO, 0x14130f)
+    c.rect(FX + BOX_VEST, 7, 6, 10, 12, 0x5f7280)
+    c.rect(FX + BOX_VEST, 10, 6, 4, 3, 0x000000)
+    c.rect(FX + BOX_VEST, 9, 11, 6, 5, 0x8fa3b0)
+    c.outline(FX + BOX_VEST, 0x14130f)
     c.rect(FX + GLINT, 9, 11, 6, 2, 0xffe08a)
     c.rect(FX + GLINT, 11, 9, 2, 6, 0xffe08a)
     c.rect(FX + GLINT, 11, 11, 2, 2, 0xffffff)
@@ -228,10 +241,12 @@ pub fn atlas() -> Canvas {
         for f: i32 in 0..4 {
             c.figure(PLAYER + f * COLS + col, d, CONTRACTOR, strides[f.to_u64()], .Standing)
             c.figure(STRAY + f * COLS + col, d, DRIFTER, strides[f.to_u64()], .Standing)
+            c.figure(PLATED + f * COLS + col, d, PLATE, strides[f.to_u64()], .Standing)
         }
         c.figure(PLAYER_FLASH + col, d, CONTRACTOR, 0, .Lit)
         c.figure(STRAY_FLASH + col, d, DRIFTER, 0, .Lit)
         c.figure(STRAY_DEAD + col, d, DRIFTER, 0, .Fallen)
+        c.figure(PLATED_DEAD + col, d, PLATE, 0, .Fallen)
         c.figure(PLAYER_DEAD + col, d, CONTRACTOR, 0, .Fallen)
     }
     for t: i32 in 0..SHADE + 1 {

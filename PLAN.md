@@ -21,7 +21,9 @@ You want a 2D campaign game that plays like *Commando* (top-down, pushing up thr
 
 ## Start here (for the building session)
 
-**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is done: its automated checks passed, and the playtest confirmed that moving and shooting feel good. M2 is next. Feel values are the constants at the top of `core/sim/world.blood`. The folder is a local git repo with no remote.
+**Status (2026-12-29):** M0 is done and every exit check passed, so the stack is a go. M1 is done: its automated checks passed, and the playtest confirmed that moving and shooting feel good. M2 is done: its property tests hold and every check passes. M3 is next. Feel values are the constants at the top of `core/sim/world.blood` and the tables in `core/content/arsenal.blood`. The repo is on GitHub, with one branch per milestone.
+
+**Stand-ins from M2, to replace later:** the player starts with all six guns (`Rig.sampler`) and X cycles ready-made attachment kits, until the bunker (M5). Armour covers the whole body until hit zones (M3). Ammunition and vests are map pickups until looting (M4). Aiming took over right click, so grenades are on G, Space or middle click.
 
 **Already installed on this machine**
 - Blood 0.0.26 in `~/.blood`. Native check, lint, test, run and build all passed on a sample project.
@@ -108,7 +110,7 @@ These paths are in the Blood repo, not this one. Clone it outside this project f
 
 ## Milestones
 
-Each one ends in something you can run, and doesn't count as finished until its exit check passes. Commit locally at each milestone, with no remote or push.
+Each one ends in something you can run, and doesn't count as finished until its exit check passes. Commit at each milestone.
 
 ### M0: Prove the stack (go/no-go)
 - Workspace, packages, scripts. `scripts/env.sh` sets `PATH`, `BLOOD_CC` and `BLOOD_WASM_LD`, so your shell config stays untouched.

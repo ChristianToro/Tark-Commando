@@ -1,0 +1,465 @@
+/// The player's guns. Every round is a real object: it is in a magazine, in a chamber, loose, or
+/// fired. Nothing here touches the world, so reloads can be tested on their own.
+namespace tc.sim
+
+priv const HEAT_MAX: i32 = 95
+priv const HEAT_COOL: i32 = 2
+priv const SPREAD_MOVING: i32 = 18
+/// A click just before the gun is ready still counts.
+priv const QUEUE: i32 = 8
+priv const BURST: i32 = 3
+/// Extra reload time when the chamber is empty and the gun must be racked.
+priv const RACK: i32 = 14
+priv const CLEAR: i32 = 50
+priv const CHECK: i32 = 40
+priv const REFIT: i32 = 60
+/// How long you remember what a magazine felt like.
+priv const REMEMBER: i32 = 180
+/// Fully aimed, in the same 1024ths as directions.
+pub const AIMED: i32 = 1024
+pub const CONDITION_MAX: i32 = 10_000
+/// Guns in better condition than this never jam.
+priv const JAMS_BELOW: i32 = 8_500
+priv const WEAR_PER_SHOT: i32 = 3
+
+/// Fits one kind of gun. The last round is on top.
+pub struct Magazine {
+    pub gun: tc.content.GunKind
+    pub capacity: i32
+    pub rounds: Vec<tc.content.Round>
+}
+
+pub fn Magazine.of(gun: tc.content.GunKind, capacity: i32, round: tc.content.Round) -> Magazine {
+    Magazine { gun, capacity, rounds: Vec.filled<tc.content.Round>(capacity.to_u64(), round) }
+}
+
+pub fn Magazine.count(m: Magazine) -> i32 { m.rounds.len().to_i32() }
+
+pub fn Magazine.top(m: Magazine) -> Option<tc.content.Round> {
+    if m.rounds.is_empty() { .None } else { .Some(m.rounds[m.rounds.len() - 1]) }
+}
+
+/// What a quick look tells you: 0 full, 1 about half, 2 nearly empty, 3 empty.
+pub fn Magazine.feel(m: Magazine) -> i32 {
+    let n = m.count()
+    if n == 0 { 3 } else if n * 4 <= m.capacity { 2 } else if n * 3 <= m.capacity * 2 { 1 } else { 0 }
+}
+
+pub struct Gun {
+    pub kind: tc.content.GunKind
+    pub kit: i32 = 0
+    /// Stats with the current mods, kept so they aren't worked out every tick.
+    pub stats: tc.content.Stats
+    pub mode: tc.content.Mode
+    pub chamber: Option<tc.content.Round> = .None
+    pub mag: Magazine
+    pub condition: i32
+    pub jammed: bool = false
+    /// The round to reach for first when reloading.
+    pub prefer: Option<tc.content.Round> = .None
+}
+
+pub fn Gun.new(kind: tc.content.GunKind, round: tc.content.Round, condition: i32) -> Gun {
+    let stats = kind.stats(tc.content.Mods {})
+    let g = Gun { kind, stats, mode: kind.modes()[0], mag: Magazine.of(kind, stats.capacity, round), condition }
+    // One in the chamber on top of a full magazine.
+    g.chamber = .Some(round)
+    g
+}
+
+/// Moves the top round into an empty chamber.
+priv fn Gun.feed(mut g: Gun) {
+    if g.chamber.is_some() || g.jammed || g.mag.rounds.is_empty() { return }
+    g.chamber = g.mag.top()
+    g.mag.rounds.truncate(g.mag.rounds.len() - 1)
+}
+
+/// Chance of a jam per shot, out of 100,000.
+pub fn Gun.jam_chance(g: Gun) -> i32 { std.num.max(JAMS_BELOW - g.condition, 0) * 8 / 10 }
+
+pub fn Gun.aim_ticks(g: Gun) -> i32 { 6 + (100 - g.stats.ergonomics) / 3 }
+
+@derive(Copy, Eq, Show)
+pub enum Action { Ready, Swap, Insert, Clear, Check, Draw, Refit }
+
+/// Everything the player shoots with.
+pub struct Rig {
+    pub guns: Vec<Gun>
+    pub held: u64
+    pub spares: Vec<Magazine>
+    pub loose: Vec<tc.content.Round>
+    pub action: Action = .Ready
+    pub timer: i32 = 0
+    /// How long the action takes in all.
+    pub total: i32 = 0
+    pub cooldown: i32 = 0
+    pub heat: i32 = 0
+    /// 0 from the hip, AIMED with the sights up.
+    pub aim: i32 = 0
+    pub queued: i32 = 0
+    pub burst: i32 = 0
+    /// Ticks left of knowing how full the magazine is.
+    pub known: i32 = 0
+}
+
+/// What one tick did.
+@derive(Copy)
+pub struct Tell {
+    pub shot: Option<tc.content.Round> = .None
+    pub click: bool = false
+    pub jam: bool = false
+    /// Started this tick.
+    pub began: Action = .Ready
+}
+
+/// A stand-in loadout with every gun, so all of them can be tried. The bunker replaces it in M5.
+pub fn Rig.sampler() -> Rig {
+    let r = Rig {
+        guns: [
+            Gun.new(.Pistol, .NineBall, 9_500), Gun.new(.Smg, .NineBall, 9_200), Gun.new(.Shotgun, .Buck, 9_000),
+            Gun.new(.Carbine, .FiveBall, 8_200), Gun.new(.Battle, .SevenBall, 6_800), Gun.new(.Marksman, .SevenBall, 8_800),
+        ]
+        held: 1
+        spares: []
+        loose: []
+    }
+    r.stock(.Pistol, .NineBall, 2)
+    r.stock(.Smg, .NineBall, 5)
+    r.stock(.Smg, .NineAp, 2)
+    r.stock(.Carbine, .FiveBall, 3)
+    r.stock(.Carbine, .FiveAp, 1)
+    r.stock(.Battle, .SevenBall, 3)
+    r.stock(.Battle, .SevenAp, 1)
+    r.stock(.Marksman, .SevenBall, 2)
+    r.stock(.Marksman, .SevenAp, 2)
+    for _ in 0..8 { r.loose.push(.Slug) }
+    for _ in 0..24 { r.loose.push(.Buck) }
+    r
+}
+
+/// Adds full magazines for a gun.
+priv fn Rig.stock(mut r: Rig, gun: tc.content.GunKind, round: tc.content.Round, count: i32) {
+    for _ in 0..count { r.spares.push(Magazine.of(gun, gun.stats(tc.content.Mods {}).capacity, round)) }
+}
+
+/// Found ammunition for the gun in hand.
+pub fn Rig.resupply(mut r: Rig) {
+    let kind = r.guns[r.held].kind
+    let cap = r.guns[r.held].stats.capacity
+    let round: tc.content.Round = match kind.info().calibre { .Nine => .NineBall, .Twelve => .Buck, .Five => .FiveBall, .Seven => .SevenBall }
+    if kind.info().tube {
+        for _ in 0..12 { r.loose.push(round) }
+    } else {
+        for _ in 0..2 { r.spares.push(Magazine.of(kind, cap, round)) }
+    }
+}
+
+/// Every round the player has, wherever it is.
+pub fn Rig.count(r: Rig, round: tc.content.Round) -> i32 {
+    let n: i32 = 0
+    for g in r.guns {
+        if g.chamber == .Some(round) { n += 1 }
+        for x in g.mag.rounds { if x == round { n += 1 } }
+    }
+    for m in r.spares { for x in m.rounds { if x == round { n += 1 } } }
+    for x in r.loose { if x == round { n += 1 } }
+    n
+}
+
+/// Whether gun `i` can still be fired, now or after a reload.
+pub fn Rig.usable(r: Rig, i: u64) -> bool {
+    let g = r.guns[i]
+    if g.chamber.is_some() || g.mag.count() > 0 { return true }
+    for m in r.spares { if m.gun == g.kind && m.count() > 0 { return true } }
+    for x in r.loose { if x.info().calibre == g.kind.info().calibre { return true } }
+    false
+}
+
+pub fn Rig.spare_count(r: Rig) -> i32 {
+    let kind = r.guns[r.held].kind
+    let n: i32 = 0
+    for m in r.spares { if m.gun == kind && m.count() > 0 { n += 1 } }
+    n
+}
+
+pub fn Rig.loose_count(r: Rig) -> i32 {
+    let calibre = r.guns[r.held].kind.info().calibre
+    let n: i32 = 0
+    for x in r.loose { if x.info().calibre == calibre { n += 1 } }
+    n
+}
+
+/// How far a shot fired now may stray, in 1024ths.
+pub fn Rig.spread(r: Rig, moving: bool) -> i32 {
+    let s = r.guns[r.held].stats
+    let sway: i32 = if moving { SPREAD_MOVING * (AIMED - r.aim / 2) / AIMED } else { 0 }
+    s.spread + s.hip * (AIMED - r.aim) / AIMED + r.heat + sway
+}
+
+/// The magazine a reload would pick: the preferred round first, then the fullest.
+priv fn Rig.pick_spare(r: Rig) -> Option<u64> {
+    let g = r.guns[r.held]
+    let have = g.mag.count()
+    let wanted = g.prefer.is_some()
+    let match_now = wanted && g.mag.top() == g.prefer
+    let best: Option<u64> = .None
+    if wanted {
+        let most: i32 = if match_now { have } else { 0 }
+        for i in 0..r.spares.len() {
+            if r.spares[i].gun == g.kind && r.spares[i].top() == g.prefer && r.spares[i].count() > most {
+                most = r.spares[i].count()
+                best = .Some(i)
+            }
+        }
+        // Don't trade a mostly full magazine of the right rounds for the wrong ones.
+        if best.is_some() || (match_now && have * 4 > g.mag.capacity) { return best }
+    }
+    let most = have
+    for i in 0..r.spares.len() {
+        if r.spares[i].gun == g.kind && r.spares[i].count() > most {
+            most = r.spares[i].count()
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+/// The loose round to push in next.
+priv fn Rig.pick_loose(r: Rig) -> Option<u64> {
+    let g = r.guns[r.held]
+    if g.mag.count() >= g.mag.capacity { return .None }
+    let best: Option<u64> = .None
+    for i in 0..r.loose.len() {
+        if r.loose[i].info().calibre != g.kind.info().calibre { continue }
+        best = .Some(i)
+        if g.prefer == .Some(r.loose[i]) { break }
+    }
+    best
+}
+
+priv fn Rig.begin(mut r: Rig, action: Action, ticks: i32) {
+    r.action = action
+    r.timer = ticks
+    r.total = ticks
+    r.burst = 0
+}
+
+/// Clears a jam, changes magazine, or tops up from loose rounds. Returns false if there is nothing to do.
+priv fn Rig.reload(mut r: Rig) -> bool {
+    let g = r.guns[r.held]
+    let rack: i32 = if g.chamber.is_none() { RACK } else { 0 }
+    let ticks = g.stats.reload
+    let jammed = g.jammed
+    if jammed {
+        r.begin(.Clear, CLEAR)
+    } else if r.pick_spare().is_some() {
+        r.begin(.Swap, ticks + rack)
+    } else if r.pick_loose().is_some() {
+        r.begin(.Insert, std.num.min(ticks, 30))
+    } else {
+        return false
+    }
+    true
+}
+
+/// Prefers the next kind of round there is any of.
+priv fn Rig.next_round(mut r: Rig) {
+    let g = r.guns[r.held]
+    let kind = g.kind
+    let now: i32 = match g.prefer {
+        .Some(p) => p.id(),
+        .None => match g.mag.top() { .Some(t) => t.id(), .None => 0 },
+    }
+    let n = tc.content.ROUNDS.len().to_i32()
+    for step in 1..n {
+        let round = tc.content.ROUNDS[((now + step) % n).to_u64()]
+        let found = false
+        for m in r.spares { if m.gun == kind && m.top() == .Some(round) { found = true } }
+        if kind.info().tube { for x in r.loose { if x == round { found = true } } }
+        if found {
+            r.guns[r.held].prefer = .Some(round)
+            return
+        }
+    }
+}
+
+/// Fits a kit. Rounds that no longer fit in the magazines come out loose.
+pub fn Rig.refit(mut r: Rig, kit: i32) {
+    let kind = r.guns[r.held].kind
+    let stats = kind.stats(tc.content.kit(kit, kind))
+    r.guns[r.held].kit = kit
+    r.guns[r.held].stats = stats
+    r.guns[r.held].mag.resize(stats.capacity, mut r.loose)
+    for i in 0..r.spares.len() {
+        if r.spares[i].gun == kind { r.spares[i].resize(stats.capacity, mut r.loose) }
+    }
+}
+
+priv fn Magazine.resize(mut m: Magazine, capacity: i32, mut loose: Vec<tc.content.Round>) {
+    m.capacity = capacity
+    while m.count() > capacity {
+        let last = m.rounds.len() - 1
+        loose.push(m.rounds[last])
+        m.rounds.truncate(last)
+    }
+}
+
+/// Does what the finished action was for.
+priv fn Rig.finish(mut r: Rig) {
+    let done = r.action
+    r.action = .Ready
+    match done {
+        .Ready | .Draw => (),
+        .Swap => {
+            if r.pick_spare() is .Some(i) {
+                std.mem.swap(mut r.guns[r.held].mag, mut r.spares[i])
+                r.guns[r.held].feed()
+                r.known = REMEMBER
+            }
+        }
+        .Insert => {
+            if r.pick_loose() is .Some(i) {
+                let round = r.loose[i]
+                let _ = r.loose.swap_remove(i) ?? round
+                r.guns[r.held].mag.rounds.push(round)
+                r.guns[r.held].feed()
+                r.known = REMEMBER
+                if r.pick_loose().is_some() { r.begin(.Insert, r.total) }
+            }
+        }
+        .Clear => {
+            r.guns[r.held].jammed = false
+            r.guns[r.held].feed()
+        }
+        .Check => { r.known = REMEMBER }
+        .Refit => { r.refit((r.guns[r.held].kit + 1) % tc.content.KITS) }
+    }
+}
+
+priv fn Rig.draw(mut r: Rig, to: u64) {
+    r.held = to
+    r.aim = 0
+    r.known = 0
+    r.queued = 0
+    r.cooldown = 0
+    r.begin(.Draw, 12 + (100 - r.guns[to].stats.ergonomics) / 3)
+}
+
+/// The keys that start something, most urgent first.
+priv fn Rig.command(mut r: Rig, pressed: u32) {
+    if pressed & BTN_RELOAD != 0 {
+        let _ = r.reload()
+    } else if pressed & BTN_AMMO != 0 {
+        r.next_round()
+        let _ = r.reload()
+    } else if pressed & BTN_CHECK != 0 {
+        r.begin(.Check, CHECK)
+    } else if pressed & BTN_KIT != 0 {
+        r.begin(.Refit, REFIT)
+    } else if pressed & BTN_MODE != 0 {
+        let modes = r.guns[r.held].kind.modes()
+        let at: u64 = 0
+        for i in 0..modes.len() { if modes[i] == r.guns[r.held].mode { at = i } }
+        r.guns[r.held].mode = modes[(at + 1) % modes.len()]
+    }
+}
+
+/// One tick of handling. The caller sends the shot on its way.
+pub fn Rig.step(mut r: Rig, buttons: u32, pressed: u32, mut rng: std.rand.Rng) -> Tell {
+    let tell = Tell {}
+    let before = r.action
+    r.heat = std.num.max(r.heat - HEAT_COOL, 0)
+    r.cooldown = std.num.max(r.cooldown - 1, 0)
+    r.known = std.num.max(r.known - 1, 0)
+    r.queued = if pressed & BTN_FIRE != 0 { QUEUE } else { std.num.max(r.queued - 1, 0) }
+    // Sights come down for anything that needs both hands.
+    let steady = buttons & BTN_AIM != 0 && r.action is .Ready
+    r.aim = tc.math.approach(r.aim, if steady { AIMED } else { 0 }, AIMED / r.guns[r.held].aim_ticks() + 1)
+
+    let slot = (buttons >> GUN_SHIFT & 7).to_u64()
+    let fresh = pressed >> GUN_SHIFT & 7 != 0
+    if fresh && slot >= 1 && slot <= r.guns.len() && slot - 1 != r.held {
+        r.draw(slot - 1)
+        tell.began = .Draw
+        return tell
+    }
+
+    if r.action is .Insert && pressed & BTN_FIRE != 0 && r.guns[r.held].chamber.is_some() {
+        r.action = .Ready
+    } else if !(r.action is .Ready) {
+        r.timer -= 1
+        if r.timer <= 0 { r.finish() }
+        // Each shell going in is worth a sound.
+        if before is .Insert && r.action is .Insert && r.timer == r.total { tell.began = .Insert }
+    } else {
+        r.command(pressed)
+        tell.began = r.action
+    }
+    if !(r.action is .Ready) || r.cooldown > 0 { return tell }
+
+    let mode = r.guns[r.held].mode
+    let pull = r.burst > 0 || (if mode is .Auto { buttons & BTN_FIRE != 0 || r.queued > 0 } else { r.queued > 0 })
+    if !pull { return tell }
+    if r.guns[r.held].jammed {
+        tell.click = r.queued > 0
+        r.queued = 0
+        return tell
+    }
+    let .Some(round) = r.guns[r.held].chamber else {
+        tell.click = r.queued > 0
+        r.queued = 0
+        if r.reload() {
+            tell.click = true
+            tell.began = r.action
+        }
+        return tell
+    }
+    if mode is .Burst { r.burst = if r.burst > 0 { r.burst - 1 } else { BURST - 1 } }
+    r.queued = 0
+    tell.shot = .Some(round)
+    tell.jam = rng.range_i32(0, 100_000) < r.guns[r.held].jam_chance()
+    r.guns[r.held].chamber = .None
+    r.guns[r.held].jammed = tell.jam
+    r.guns[r.held].condition = std.num.max(r.guns[r.held].condition - WEAR_PER_SHOT, 0)
+    r.guns[r.held].feed()
+    if tell.jam || r.guns[r.held].chamber.is_none() { r.burst = 0 }
+    r.cooldown = r.guns[r.held].kind.info().cadence
+    tell
+}
+
+/// Called after the shot has left, so its own recoil doesn't throw it.
+pub fn Rig.kick(mut r: Rig) {
+    let push = r.guns[r.held].stats.recoil * (AIMED - r.aim / 4) / AIMED
+    r.heat = std.num.min(r.heat + push, HEAT_MAX)
+}
+
+priv fn hash_round(h: u64, r: Option<tc.content.Round>) -> u64 {
+    tc.math.mix_i32(h, match r { .Some(x) => x.id(), .None => -1 })
+}
+
+priv fn hash_mag(seed: u64, m: Magazine) -> u64 {
+    let h = tc.math.mix_i32(tc.math.mix_i32(tc.math.mix_i32(seed, m.gun.id()), m.capacity), m.count())
+    for x in m.rounds { h = tc.math.mix_i32(h, x.id()) }
+    h
+}
+
+pub fn Action.id(a: Action) -> i32 {
+    match a { .Ready => 0, .Swap => 1, .Insert => 2, .Clear => 3, .Check => 4, .Draw => 5, .Refit => 6 }
+}
+
+pub fn mode_id(m: tc.content.Mode) -> i32 { match m { .Semi => 0, .Burst => 1, .Auto => 2 } }
+
+pub fn Rig.hash(r: Rig, seed: u64) -> u64 {
+    let h = tc.math.mix(seed, r.held)
+    for g in r.guns {
+        h = hash_round(hash_round(h, g.chamber), g.prefer)
+        for v in [g.kind.id(), g.kit, mode_id(g.mode), g.condition, if g.jammed { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
+        h = hash_mag(h, g.mag)
+    }
+    h = tc.math.mix(h, r.spares.len())
+    for m in r.spares { h = hash_mag(h, m) }
+    h = tc.math.mix(h, r.loose.len())
+    for x in r.loose { h = tc.math.mix_i32(h, x.id()) }
+    for v in [r.action.id(), r.timer, r.total, r.cooldown, r.heat, r.aim, r.queued, r.burst, r.known] { h = tc.math.mix_i32(h, v) }
+    h
+}

@@ -1,11 +1,15 @@
 // Turns keyboard and mouse into the buttons and aim the game expects. Bits match core/sim/world.blood.
 const FIRE = 32;
 const GRENADE = 64;
+const AIM = 2048;
 const KEYS = {
   KeyW: 1, ArrowUp: 1, KeyS: 2, ArrowDown: 2, KeyA: 4, ArrowLeft: 4, KeyD: 8, ArrowRight: 8,
   ShiftLeft: 16, ShiftRight: 16, Space: GRENADE, KeyG: GRENADE, KeyR: 128, Enter: 256,
+  KeyB: 512, KeyT: 1024, KeyV: 4096, KeyX: 8192,
+  // Guns 1 to 6, as a number in bits 14 to 16.
+  Digit1: 1 << 14, Digit2: 2 << 14, Digit3: 3 << 14, Digit4: 4 << 14, Digit5: 5 << 14, Digit6: 6 << 14,
 };
-const MOUSE = { 0: FIRE, 2: GRENADE };
+const MOUSE = { 0: FIRE, 1: GRENADE, 2: AIM };
 
 export class Input {
   constructor(canvas) {

@@ -9,6 +9,8 @@ pub struct Bot {
     /// Steps to the exit for every tile, or -1 where feet can't go.
     pub steps: Vec<i32>
     pub fights: bool
+    /// The gun it reaches for first: 1..6.
+    pub gun: u32 = 2
 }
 
 /// Flood-fills the walkable tiles from the exits. Nothing is assumed broken.
@@ -62,8 +64,20 @@ priv fn Bot.next(b: Bot, w: tc.sim.World) -> tc.math.Vec2 {
     tc.math.Vec2 { x: tc.sim.tile_center(best.x), y: tc.sim.tile_center(best.y) }
 }
 
+/// The number key to press: the favourite gun, or the next one with rounds left. 0 is no change.
+priv fn Bot.choose(b: Bot, w: tc.sim.World) -> u32 {
+    let n = w.rig.guns.len().to_u32()
+    if w.tick % 2 != 0 { return 0 }
+    for i in 0..n {
+        let k = (b.gun - 1 + i) % n
+        if w.rig.usable(k.to_u64()) { return if k.to_u64() == w.rig.held { 0 } else { k + 1 } }
+    }
+    0
+}
+
 pub fn Bot.input(b: Bot, w: tc.sim.World) -> tc.sim.Input {
     let p = w.player
+    let gun = w.rig.guns[w.rig.held]
     let foe: Option<tc.sim.Stray> = .None
     let nearest: i32 = 230 * 256
     let close: i32 = 0
@@ -87,7 +101,8 @@ pub fn Bot.input(b: Bot, w: tc.sim.World) -> tc.sim.Input {
     let gy = goal.y - p.y
     if foe is .Some(s) {
         look = tc.math.Vec2 { x: s.x, y: s.y }
-        buttons |= tc.sim.BTN_FIRE
+        // Letting go now and then works in every fire mode.
+        if w.tick % 4 != 0 { buttons |= tc.sim.BTN_FIRE }
         // Sidestep while shooting, changing direction every so often.
         let left = w.tick / 38 % 2 == 0
         let level = (s.x - p.x).abs() > (s.y - p.y).abs()
@@ -99,16 +114,24 @@ pub fn Bot.input(b: Bot, w: tc.sim.World) -> tc.sim.Input {
         if gx < -512 { buttons |= tc.sim.BTN_LEFT }
         if gy > 512 { buttons |= tc.sim.BTN_DOWN }
         if gy < -512 { buttons |= tc.sim.BTN_UP }
-        if p.rounds * 2 < tc.sim.MAG_SIZE && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
+        if gun.mag.count() * 2 < gun.mag.capacity && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
     }
+    if gun.jammed && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
+    buttons |= b.choose(w) << tc.sim.GUN_SHIFT
     tc.sim.Input { buttons, aim_x: look.x - w.cam.x, aim_y: look.y - w.cam.y }
 }
 
 /// Plays one raid to its end or `limit` ticks, recording every input.
 pub fn play(seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
+    play_with(2, seed, fights, limit, mut log)
+}
+
+/// The same, with a favourite gun: 1..6.
+pub fn play_with(gun: u32, seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
     let w = tc.sim.World.new(seed)
     if !fights { w.strays.clear() }
     let bot = Bot.new(w.grid, fights)
+    bot.gun = gun
     while w.phase is .Playing && w.tick < limit {
         let i = bot.input(w)
         i.write(mut log)

@@ -1,10 +1,12 @@
 // Draws a packed frame on the 480x270 canvas. The layout is documented in core/view/frame.blood.
-export const HEADER = 16;
+export const HEADER = 32;
 export const SPRITE = 4;
 export const LINE = 5;
 export const H = {
   SPRITES: 1, LINES: 2, CUES: 3, CAM_X: 4, CAM_Y: 5, AIM_X: 6, AIM_Y: 7, PHASE: 8, PHASE_TICKS: 9,
   HP: 10, MAGAZINE: 11, GRENADES: 12, KILLS: 13, HURT: 14, SPREAD: 15,
+  GUN: 16, MODE: 17, ROUND: 18, ACTION: 19, PROGRESS: 20, JAMMED: 21, SPARES: 22, LOOSE: 23,
+  ARMOUR: 24, ARMOUR_LEFT: 25, CONDITION: 26, KIT: 27, SIGHTS: 28, PREFER: 29,
 };
 const ONE = 256;
 
@@ -82,6 +84,13 @@ export class Renderer {
       for (const [dx, dy, w, h] of [[-gap - 4, 0, 4, 1], [gap + 1, 0, 4, 1], [0, -gap - 4, 1, 4], [0, gap + 1, 1, 4], [0, 0, 1, 1]]) {
         ctx.fillRect(x + dx - grow, y + dy - grow, w + grow * 2, h + grow * 2);
       }
+    }
+    // A bar under the crosshair for whatever the hands are busy with.
+    if (words[H.ACTION] !== 0) {
+      ctx.fillStyle = '#10100c';
+      ctx.fillRect(x - 11, y + 9, 22, 4);
+      ctx.fillStyle = '#e0c878';
+      ctx.fillRect(x - 10, y + 10, Math.round(20 * words[H.PROGRESS] / 1024), 2);
     }
   }
 }

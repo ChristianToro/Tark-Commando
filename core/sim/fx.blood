@@ -4,14 +4,16 @@ namespace tc.sim
 
 /// Sound cues. The numbers are the ids `tc_sfx` takes.
 @derive(Copy, Eq)
-pub enum Cue { Shot, StrayShot, HitBody, HitWall, Explosion, Reload, Empty, Throw, Hurt, Pickup, Break, Kill }
+pub enum Cue { Shot, StrayShot, HitBody, HitWall, Explosion, Reload, Empty, Throw, Hurt, Pickup, Break, Kill, ShotRifle, ShotHeavy, ShotShell, ShotQuiet, Jam, Rack, Shell, Check, Draw, Plate }
 
-pub const CUES: u32 = 12
+pub const CUES: u32 = 22
 
 pub fn Cue.id(c: Cue) -> u32 {
     match c {
         .Shot => 0, .StrayShot => 1, .HitBody => 2, .HitWall => 3, .Explosion => 4, .Reload => 5,
         .Empty => 6, .Throw => 7, .Hurt => 8, .Pickup => 9, .Break => 10, .Kill => 11,
+        .ShotRifle => 12, .ShotHeavy => 13, .ShotShell => 14, .ShotQuiet => 15, .Jam => 16, .Rack => 17,
+        .Shell => 18, .Check => 19, .Draw => 20, .Plate => 21,
     }
 }
 
@@ -121,6 +123,8 @@ pub fn Fx.step(mut f: Fx, now: u64) {
 }
 
 pub fn Fx.cue(mut f: Fx, cue: Cue, x: i32, y: i32, tick: u64) {
+    // Eight pellets landing together make one sound.
+    for c in f.cues { if c.cue == cue && c.tick == tick { return } }
     f.cues.push(CueAt { seq: f.next_cue, cue, x, y, tick })
     f.next_cue += 1
 }
@@ -151,14 +155,18 @@ pub fn Fx.burst(mut f: Fx, puff: Puff, x: i32, y: i32, count: i32, speed: i32, l
 
 pub fn Fx.flash(mut f: Fx, x: i32, y: i32) { f.add(.Flash, x, y, 0, 0, 3) }
 
-pub fn Fx.muzzle(mut f: Fx, x: i32, y: i32, v: tc.math.Vec2, hx: i32, hy: i32) {
+pub fn Fx.tracer(mut f: Fx, x0: i32, y0: i32, x1: i32, y1: i32) {
+    f.tracers.push(Tracer { x0, y0, x1, y1, life: TRACER_LIFE })
+}
+
+/// Flash, casing and a shove of the camera. `recoil` 13 is the SMG.
+pub fn Fx.muzzle(mut f: Fx, x: i32, y: i32, v: tc.math.Vec2, recoil: i32) {
     f.flash(x, y)
-    f.tracers.push(Tracer { x0: x, y0: y, x1: hx, y1: hy, life: TRACER_LIFE })
     // Casings leave to the right of the gun.
     let side = f.rng.range_i32(260, 420)
     f.add(.Casing, x - v.x * 2, y - v.y * 2, tc.math.along(-v.y, side), tc.math.along(v.x, side), 16)
-    f.kick = tc.math.Vec2 { x: f.kick.x - v.x / 2, y: f.kick.y - v.y / 2 }
-    f.shake += 1
+    f.kick = tc.math.Vec2 { x: f.kick.x - v.x * recoil / 26, y: f.kick.y - v.y * recoil / 26 }
+    f.shake += 1 + recoil / 20
 }
 
 pub fn Fx.blood(mut f: Fx, x: i32, y: i32, v: tc.math.Vec2) {
