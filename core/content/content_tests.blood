@@ -28,6 +28,10 @@ test "the exit can be reached without breaking anything, and so can every spawn"
     for s in level.foes { assert bot.reaches(level.grid, s.x, s.y) }
     for k in level.caches { assert bot.reaches(level.grid, k.x, k.y) }
     for r in FREIGHT_YARD_RESERVES { assert bot.reaches(level.grid, tc.sim.tile_center(r.tx), tc.sim.tile_center(r.ty)) }
+    for p in PLACES {
+        let (tx, ty) = p.at()
+        assert bot.reaches(level.grid, tc.sim.tile_center(tx), tc.sim.tile_center(ty))
+    }
     // Every way out is on the map and can be walked to.
     for e in tc.sim.WAYS {
         let found = false
@@ -37,5 +41,16 @@ test "the exit can be reached without breaking anything, and so can every spawn"
             }
         }
         assert found
+    }
+}
+
+test "every quest can be reached, and its goals make sense" {
+    let all = quests()
+    let open: Vec<i32> = []
+    for _ in all { for q in all { if !open.contains(q.id) && q.after.filter({ a => !open.contains(a) }).is_empty() { open.push(q.id) } } }
+    assert open.len() == all.len()
+    for q in all {
+        assert !q.goals.is_empty() && !q.brief.is_empty() && q.money > 0
+        for g in q.goals { assert g.count >= 1 && (g.count == 1 || !(g.aim is .Mark(_) | .Reach(_))) }
     }
 }

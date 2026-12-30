@@ -48,7 +48,7 @@ pub fn Magazine.feel(m: Magazine) -> i32 {
 
 pub struct Gun {
     pub kind: tc.content.GunKind
-    pub kit: i32 = 0
+    pub mods: tc.content.Mods = tc.content.Mods {}
     /// Stats with the current mods, kept so they aren't worked out every tick.
     pub stats: tc.content.Stats
     pub mode: tc.content.Mode
@@ -69,7 +69,7 @@ pub fn Gun.new(kind: tc.content.GunKind, round: tc.content.Round, condition: i32
 }
 
 /// Moves the top round into an empty chamber.
-priv fn Gun.feed(mut g: Gun) {
+pub fn Gun.feed(mut g: Gun) {
     if g.chamber.is_some() || g.jammed || g.mag.rounds.is_empty() { return }
     g.chamber = g.mag.top()
     g.mag.rounds.truncate(g.mag.rounds.len() - 1)
@@ -103,6 +103,41 @@ pub struct Rig {
     pub known: i32 = 0
     /// Bad arms or pain: the gun wanders and comes up slowly. Set from the player's body each tick.
     pub sore: bool = false
+    /// On the practice raid a key fits ready-made kits. Otherwise guns are only changed in the bunker.
+    pub practice: bool = false
+    /// The last kit fitted that way.
+    pub kit: i32 = 0
+}
+
+/// Guns carried at once: two long ones and a pistol.
+pub const LONG_GUNS: u64 = 2
+
+pub fn Rig.of(move guns: Vec<Gun>, move load: tc.meta.Load) -> Rig { Rig { guns, held: 0, load } }
+
+/// Where a gun would go among these, and whether it takes another's place.
+pub fn place_for(guns: [Gun], held: u64, kind: tc.content.GunKind) -> (u64, bool) {
+    let long: u64 = 0
+    let first: Option<u64> = .None
+    for i in 0..guns.len() {
+        let pistol = guns[i].kind is .Pistol
+        if kind is .Pistol {
+            if pistol { return (i, true) }
+        } else if !pistol {
+            long += 1
+            if first.is_none() || i == held { first = .Some(i) }
+        }
+    }
+    if !(kind is .Pistol) && long >= LONG_GUNS && first is .Some(i) { return (i, true) }
+    (guns.len(), false)
+}
+
+/// Takes a gun in hand, giving back the one it replaces.
+pub fn Rig.take_up(mut r: Rig, move g: Gun) -> Option<Gun> {
+    let (i, swap) = place_for(r.guns, r.held, g.kind)
+    let old: Option<Gun> = .None
+    if swap { old = .Some(std.mem.replace(mut r.guns[i], g)) } else { r.guns.push(g) }
+    r.draw(i)
+    old
 }
 
 /// What one tick did.
@@ -115,7 +150,7 @@ pub struct Tell {
     pub began: Action = .Ready
 }
 
-/// A stand-in loadout with every gun, so all of them can be tried. The bunker replaces it in M5.
+/// Every gun at once, so all of them can be tried: the practice raid, and most tests.
 pub fn Rig.sampler() -> Rig {
     let r = Rig {
         guns: [
@@ -124,6 +159,7 @@ pub fn Rig.sampler() -> Rig {
         ]
         held: 1
         load: tc.meta.Load.new()
+        practice: true
     }
     // What is wanted in a hurry goes in first, so it lands in the chest rig.
     r.stock(.Smg, .NineBall, 4)
@@ -310,20 +346,31 @@ priv fn Rig.next_round(mut r: Rig) {
 /// Fits a kit. Rounds that no longer fit in the magazines come out loose.
 pub fn Rig.refit(mut r: Rig, kit: i32) {
     let kind = r.guns[r.held].kind
-    let stats = kind.stats(tc.content.kit(kit, kind))
-    r.guns[r.held].kit = kit
-    r.guns[r.held].stats = stats
+    r.kit = kit
     let spilled: Vec<tc.content.Round> = []
-    r.guns[r.held].mag.capacity = stats.capacity
-    spill(mut r.guns[r.held].mag.rounds, stats.capacity, mut spilled)
+    r.guns[r.held].fit(tc.content.kit(kit, kind), mut spilled)
+    let capacity = r.guns[r.held].stats.capacity
+    fit_spares(mut r.load, kind, capacity, mut spilled)
+    for x in spilled { r.load.keep(tc.meta.Item.of(.Ammo(x), 1)) }
+}
+
+/// Changes the mods on a gun. Rounds its magazine can no longer hold come out.
+pub fn Gun.fit(mut g: Gun, mods: tc.content.Mods, mut out: Vec<tc.content.Round>) {
+    g.mods = mods
+    g.stats = g.kind.stats(mods)
+    g.mag.capacity = g.stats.capacity
+    spill(mut g.mag.rounds, g.stats.capacity, mut out)
+}
+
+/// Makes every spare magazine carried for a gun the size that gun takes.
+pub fn fit_spares(mut l: tc.meta.Load, kind: tc.content.GunKind, capacity: i32, mut out: Vec<tc.content.Round>) {
     for b in CARRIED {
-        for i in 0..r.load.bags[b].items.len() {
-            if r.load.bags[b].items[i].item.thing != .Mag(kind) { continue }
-            r.load.bags[b].items[i].item.capacity = stats.capacity
-            spill(mut r.load.bags[b].items[i].item.rounds, stats.capacity, mut spilled)
+        for i in 0..l.bags[b].items.len() {
+            if l.bags[b].items[i].item.thing != .Mag(kind) { continue }
+            l.bags[b].items[i].item.capacity = capacity
+            spill(mut l.bags[b].items[i].item.rounds, capacity, mut out)
         }
     }
-    for x in spilled { r.load.keep(tc.meta.Item.of(.Ammo(x), 1)) }
 }
 
 /// Takes out the rounds a magazine can no longer hold.
@@ -365,7 +412,7 @@ priv fn Rig.finish(mut r: Rig) {
             r.guns[r.held].feed()
         }
         .Check => { r.known = REMEMBER }
-        .Refit => { r.refit((r.guns[r.held].kit + 1) % tc.content.KITS) }
+        .Refit => { r.refit((r.kit + 1) % tc.content.KITS) }
     }
 }
 
@@ -387,7 +434,7 @@ priv fn Rig.command(mut r: Rig, pressed: u32) {
         let _ = r.reload()
     } else if pressed & BTN_CHECK != 0 {
         r.begin(.Check, CHECK)
-    } else if pressed & BTN_KIT != 0 {
+    } else if pressed & BTN_KIT != 0 && r.practice {
         r.begin(.Refit, REFIT)
     } else if pressed & BTN_MODE != 0 {
         let modes = r.guns[r.held].kind.modes()
@@ -482,14 +529,16 @@ pub fn Action.id(a: Action) -> i32 {
 
 pub fn mode_id(m: tc.content.Mode) -> i32 { match m { .Semi => 0, .Burst => 1, .Auto => 2 } }
 
+pub fn Gun.hash(g: Gun, seed: u64) -> u64 {
+    let h = hash_round(hash_round(seed, g.chamber), g.prefer)
+    for v in [g.kind.id(), g.mods.mask(), mode_id(g.mode), g.condition, if g.jammed { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
+    hash_mag(h, g.mag)
+}
+
 pub fn Rig.hash(r: Rig, seed: u64) -> u64 {
     let h = tc.math.mix(seed, r.held)
-    for g in r.guns {
-        h = hash_round(hash_round(h, g.chamber), g.prefer)
-        for v in [g.kind.id(), g.kit, mode_id(g.mode), g.condition, if g.jammed { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
-        h = hash_mag(h, g.mag)
-    }
+    for g in r.guns { h = g.hash(h) }
     h = r.load.hash(h)
-    for v in [r.action.id(), r.timer, r.total, r.cooldown, r.heat, r.aim, r.queued, r.burst, r.known, if r.sore { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
+    for v in [r.action.id(), r.timer, r.total, r.cooldown, r.heat, r.aim, r.queued, r.burst, r.known, r.kit, if r.sore { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
     h
 }

@@ -6,8 +6,13 @@ namespace tc.view
 pub struct Panel {
     /// The bags that are open: chest rig, backpack, then whatever is being searched.
     pub bags: Vec<BagView>
+    /// The guns carried, which of them is in hand, and the armour worn.
+    pub guns: Vec<ItemView>
+    pub held: u64
+    pub armour: Option<ItemView>
     pub exits: Vec<ExitView>
-    /// The worth of what is carried now and what was carried in. Worn armour and guns aren't counted.
+    pub jobs: Vec<JobView>
+    /// The worth of everything carried or worn, now and at the start.
     pub worth: i32
     pub brought: i32
     /// The goods carried, for the report.
@@ -43,6 +48,9 @@ pub struct ItemView {
     pub note: str
     pub count: i32
     pub worth: i32
+    /// In the bunker: what each trader gives for it, and what a repair costs.
+    pub offers: Vec<i32>
+    pub repair: i32
 }
 
 @derive(std.Json)
@@ -54,6 +62,15 @@ pub struct ExitView {
     pub place: str
 }
 
+/// A quest goal, and the way to it if it is a place.
+@derive(std.Json)
+pub struct JobView {
+    pub text: str
+    pub have: i32
+    pub count: i32
+    pub place: str
+}
+
 @derive(std.Json)
 pub struct GoodsView {
     pub name: str
@@ -61,7 +78,7 @@ pub struct GoodsView {
 }
 
 priv fn kind_of(t: tc.meta.Thing) -> str {
-    match t { .Mag(_) => "mag", .Ammo(_) => "ammo", .Cure(_) => "cure", .Grenade => "grenade", .Vest(_) => "vest", .Good(_) => "good" }
+    match t { .Mag(_) => "mag", .Ammo(_) => "ammo", .Cure(_) => "cure", .Grenade => "grenade", .Vest(_) => "vest", .Good(_) => "good", .Gun(_) => "gun", .Part(_) => "part", .Relic(_) => "relic" }
 }
 
 /// Magazines say what is in them, since that is what you are looking for.
@@ -80,6 +97,7 @@ priv fn label_of(i: tc.meta.Item) -> str {
             .FiveBall => "5.5 ball", .FiveAp => "5.5 AP", .SevenBall => "7.6 ball", .SevenAp => "7.6 AP",
         },
         .Cure(m) => match m { .Tourniquet => "Tourn.", .Painkillers => "Pain pills", _ => i.thing.name() },
+        .Gun(g) => if i.gun is .Some(x) { "${g.name()} ${x.condition / 100}%" } else { g.name() },
         .Vest(_) => "${i.thing.name()} ${i.armour.left * 100 / i.armour.full}%",
         _ => i.thing.name(),
     }
@@ -96,32 +114,63 @@ priv fn note_of(i: tc.meta.Item) -> str {
                 "${r.name()}, $full"
             }
         },
+        .Gun(_) => if i.gun is .Some(g) { gun_note(g) } else { "" },
+        .Part(m) => part_note(m),
         .Vest(class) => "class $class, ${i.armour.left * 100 / i.armour.full}%",
         _ => "",
     }
 }
 
-priv fn bag_view(id: u64, name: str, b: tc.meta.Bag, hidden: bool) -> BagView {
-    let items: Vec<ItemView> = []
-    if !hidden {
-        for p in b.items {
-            let (w, h) = p.item.thing.lies(p.spot.turned)
-            items.push(ItemView {
-                x: p.spot.x, y: p.spot.y, w, h, turned: p.spot.turned, kind: kind_of(p.item.thing), label: label_of(p.item), name: p.item.thing.name(),
-                note: note_of(p.item), count: p.item.count, worth: p.item.worth(),
-            })
-        }
+/// A gun's condition and mods, and whether it is loaded.
+pub fn gun_note(g: tc.sim.Gun) -> str {
+    let parts: Vec<str> = ["condition ${g.condition / 100}%"]
+    for s in tc.content.SLOTS { if g.mods.get(s) is .Some(m) { parts.push(m.name().lower()) } }
+    if g.mag.rounds.is_empty() && g.chamber.is_none() { parts.push("empty") }
+    std.text.join(parts, ", ")
+}
+
+/// What a mod does and which guns take it.
+priv fn part_note(m: tc.content.Mod) -> str {
+    let changes = [(if c.1 > 0 { "${c.0.name()} +${c.1}%" } else { "${c.0.name()} ${c.1}%" }) for c in m.changes()]
+    let guns: Vec<str> = []
+    for k in tc.content.GUNS { if m.fits(k) { guns.push(k.name()) } }
+    let fits = if guns.len() == tc.content.GUNS.len() { "any gun" } else { std.text.join(guns, ", ") }
+    "${std.text.join(changes, ", ")}; fits $fits"
+}
+
+/// One item for the screen, lying where it lies. `trade` adds what the bunker needs to know.
+pub fn item_view(i: tc.meta.Item, spot: tc.meta.Spot, trade: bool) -> ItemView {
+    let (w, h) = i.thing.lies(spot.turned)
+    let offers: Vec<i32> = []
+    if trade { for t in tc.content.TRADERS { offers.push(tc.meta.offer_for(t, i)) } }
+    ItemView {
+        x: spot.x, y: spot.y, w, h, turned: spot.turned, kind: kind_of(i.thing), label: label_of(i), name: i.thing.name(),
+        note: note_of(i), count: i.count, worth: i.worth(), offers, repair: if trade { i.repair() } else { 0 },
     }
-    BagView { id, name: name.clone(), w: b.w, h: b.h, hidden, items }
+}
+
+/// How much of a bag to give away: nothing yet, what is in it, or that and what it would sell for.
+@derive(Copy)
+pub enum Showing { Hidden, Plain, Priced }
+
+pub fn bag_view(id: u64, name: str, b: tc.meta.Bag, show: Showing) -> BagView {
+    let items: Vec<ItemView> = []
+    if !(show is .Hidden) { for p in b.items { items.push(item_view(p.item, p.spot, show is .Priced)) } }
+    BagView { id, name: name.clone(), w: b.w, h: b.h, hidden: show is .Hidden, items }
+}
+
+/// The way from the player to a tile.
+priv fn way_to(w: tc.sim.World, tx: i32, ty: i32) -> str {
+    let dx = tx - w.player.x / tc.sim.TILE
+    let dy = ty - w.player.y / tc.sim.TILE
+    let up = if dy < 0 { "up" } else { "down" }
+    let side = if dx < 0 { "left" } else { "right" }
+    "${dy.abs()} $up, ${dx.abs()} $side"
 }
 
 priv fn exit_place(w: tc.sim.World, e: tc.sim.Way) -> str {
     let i = w.grid.tiles.find_index({ t => t == e.tile() }) ?? 0
-    let dx = (i % w.grid.w.to_u64()).to_i32() - w.player.x / tc.sim.TILE
-    let dy = (i / w.grid.w.to_u64()).to_i32() - w.player.y / tc.sim.TILE
-    let up = if dy < 0 { "up" } else { "down" }
-    let side = if dx < 0 { "left" } else { "right" }
-    "${dy.abs()} $up, ${dx.abs()} $side"
+    way_to(w, (i % w.grid.w.to_u64()).to_i32(), (i / w.grid.w.to_u64()).to_i32())
 }
 
 priv fn exit_note(w: tc.sim.World, e: tc.sim.Way) -> str {
@@ -138,10 +187,10 @@ priv fn exit_note(w: tc.sim.World, e: tc.sim.Way) -> str {
 
 pub fn panel(w: tc.sim.World) -> str {
     let l = w.rig.load
-    let bags: Vec<BagView> = [bag_view(tc.meta.CHEST, "Chest rig", l.bags[tc.meta.CHEST], false), bag_view(tc.meta.PACK, "Backpack", l.bags[tc.meta.PACK], false)]
+    let bags: Vec<BagView> = [bag_view(tc.meta.CHEST, "Chest rig", l.bags[tc.meta.CHEST], .Plain), bag_view(tc.meta.PACK, "Backpack", l.bags[tc.meta.PACK], .Plain)]
     if w.open is .Some(i) {
         let hidden = !w.revealed()
-        bags.push(if hidden { bag_view(tc.meta.LOOT, w.loots[i].kind.name(), w.loots[i].bag, true) } else { bag_view(tc.meta.LOOT, w.loots[i].kind.name(), l.bags[tc.meta.LOOT], false) })
+        bags.push(if hidden { bag_view(tc.meta.LOOT, w.loots[i].kind.name(), w.loots[i].bag, .Hidden) } else { bag_view(tc.meta.LOOT, w.loots[i].kind.name(), l.bags[tc.meta.LOOT], .Plain) })
     }
     let goods: Vec<GoodsView> = []
     for g in tc.meta.GOODS {
@@ -149,5 +198,10 @@ pub fn panel(w: tc.sim.World) -> str {
         if count > 0 { goods.push(GoodsView { name: tc.meta.Thing.Good(g).name(), count }) }
     }
     let exits = [ExitView { name: e.name(), open: w.usable(e), note: exit_note(w, e), place: exit_place(w, e) } for e in tc.sim.WAYS]
-    std.json.encode(Panel { bags, exits, worth: l.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills })
+    let jobs = [JobView { text: j.what.text(), have: j.have, count: j.what.count, place: if j.spot() is .Some(at) { way_to(w, at.x / tc.sim.TILE, at.y / tc.sim.TILE) } else { "" } } for j in w.jobs]
+    let flat = tc.meta.Spot { x: 0, y: 0 }
+    let guns: Vec<ItemView> = []
+    for g in w.rig.guns { guns.push(item_view(tc.meta.Item.of_gun(g.clone()), flat, false)) }
+    let armour = w.player.armour
+    std.json.encode(Panel { bags, guns, held: w.rig.held, armour: if armour.class == 0 { .None } else { .Some(item_view(tc.meta.Item.vest(armour), flat, false)) }, exits, jobs, worth: w.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills })
 }

@@ -1,0 +1,23 @@
+namespace tc.bot
+
+test "the bot plays a campaign: it trades, does quests, dies and carries on" {
+    let handed: u64 = 0
+    let died: i32 = 0
+    let out: i32 = 0
+    for seed: u64 in 1..4 {
+        let s = tc.meta.Session.of(tc.meta.Campaign.new(seed))
+        for _ in 0..8 {
+            prepare(mut s)
+            assert s.order(tc.meta.Order { op: tc.meta.OP_DEPLOY }) is .Done
+            let log = std.bytes.Bytes.new()
+            play_raid(mut s, 30_000, mut log)
+            assert !s.campaign.in_raid
+            if s.campaign.news is .Out { out += 1 } else { died += 1 }
+            leave(mut s)
+            assert s.raid.is_empty()
+        }
+        prepare(mut s)
+        for q in s.campaign.quests { if q.done { handed += 1 } }
+    }
+    assert out >= 6 && died >= 1 && handed >= 3
+}

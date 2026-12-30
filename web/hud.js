@@ -24,13 +24,15 @@ export class Hud {
     this.prompt = root.querySelector('#prompt');
     this.report = null;
     this.shown = '';
+    // Whether the raid is part of a campaign, or practice.
+    this.campaign = false;
   }
 
   draw(words) {
     const phase = words[H.PHASE];
     const ready = words[H.PHASE_TICKS] > 40;
     const key = [phase, ready, ...words.subarray(H.HP, H.HURT), ...words.subarray(H.GUN, H.PROGRESS), ...words.subarray(H.JAMMED, H.SIGHTS), ...words.subarray(H.LIGHT, H.RELIEF), words[H.RELIEF] > 0,
-      ...words.subarray(H.MEDS, H.TIME), Math.ceil(words[H.TIME] / 60), ...words.subarray(H.NEAR, H.LEAVING), words[H.ALARM] > 0, this.report !== null].join();
+      ...words.subarray(H.MEDS, H.TIME), Math.ceil(words[H.TIME] / 60), ...words.subarray(H.NEAR, H.LEAVING), words[H.MARKING] > 0, words[H.ALARM] > 0, this.report !== null].join();
     if (key === this.shown) return;
     this.shown = key;
     this.hp.textContent = this.bodyText(words);
@@ -46,14 +48,29 @@ export class Hud {
     this.message.hidden = phase === 0;
     if (phase === 0) this.report = null;
     this.message.textContent = [
-      ENDINGS[phase], `${words[H.KILLS]} enemies killed`, ...this.reportLines(phase), '', ready ? 'Click or press Enter to go again' : ' ',
+      ENDINGS[phase], `${words[H.KILLS]} enemies killed`, ...this.reportLines(phase), '', ready ? (this.campaign ? 'Click or press Enter to go back to the bunker' : 'Click or press Enter to go again') : ' ',
     ].join('\n');
+  }
+
+  // Nothing of the raid stays up in the bunker.
+  clear() {
+    this.report = null;
+    this.shown = '';
+    this.message.hidden = true;
+    this.clock.textContent = '';
+    this.prompt.textContent = '';
+  }
+
+  // For the bag screen, which lists the guns and the medicine itself.
+  stateText(words) {
+    const [, round, state, spare] = this.gunText(words).split('\n');
+    return [round, state, spare, ...this.woundLines(words)].join('\n');
   }
 
   // Dying loses everything carried, so say what that was.
   reportLines(phase) {
     if (!this.report) return [];
-    const { ticks, worth, brought, goods } = this.report;
+    const { ticks, worth, brought, goods, jobs } = this.report;
     const out = phase === 2;
     const found = goods.map((g) => (g.count > 1 ? `${g.count} x ${g.name}` : g.name));
     const rows = [];
@@ -62,6 +79,7 @@ export class Hud {
       `${time(ticks)} in the yard`, '',
       out ? `Carried out: worth ${worth} (${worth >= brought ? '+' : ''}${worth - brought})` : `Lost: everything carried, worth ${worth}`,
       ...rows,
+      ...jobs.filter((j) => j.have >= j.count).map((j) => `Quest: ${j.text}`),
     ];
   }
 
@@ -70,6 +88,7 @@ export class Hud {
   promptText(words) {
     const way = this.names.ways[words[H.EXIT]];
     if (way && words[H.EXIT_OPEN]) return `${way}: hold on...`;
+    if (words[H.MARKING] > 0) return 'Marking the spot: hold on...';
     if (words[H.EXIT] === 1) return `${way}: flooded`;
     if (words[H.EXIT] === 2) return `${way}: wants goods worth ${words[H.FARE]}, you have ${words[H.GOODS]}`;
     if (words[H.NEAR] >= 0 && words[H.ACTION] === 0) return `${this.names.loot[words[H.NEAR]]}   E: search   F: take all`;
@@ -78,6 +97,10 @@ export class Hud {
 
   bodyText(words) {
     const carried = MEDS.map((name, i) => [name, words[H.MEDS + i]]).filter(([, n]) => n > 0).map(([name, n]) => `${name} ${n}`);
+    return [...this.woundLines(words), words[H.ARMOUR] > 0 && `Vest ${words[H.ARMOUR_LEFT]}%`, carried.join('  ') || 'No medicine'].filter(Boolean).join('\n');
+  }
+
+  woundLines(words) {
     const wounds = [
       words[H.HEAVY] && 'Heavy bleeding', words[H.LIGHT] && 'Bleeding', words[H.BROKEN] && 'Broken bone',
       words[H.PAIN] ? 'In pain' : words[H.RELIEF] > 0 && 'Painkillers working',
@@ -85,20 +108,18 @@ export class Hud {
     return [
       wounds.join(', '),
       words[H.TREAT] >= 0 && `H: ${MEDS[words[H.TREAT]].toLowerCase()}`,
-      words[H.ARMOUR] > 0 && `Vest ${words[H.ARMOUR_LEFT]}%`,
-      carried.join('  ') || 'No medicine',
-    ].filter(Boolean).join('\n');
+    ].filter(Boolean);
   }
 
   gunText(words) {
-    const { guns, rounds, kits } = this.names;
-    const kit = words[H.KIT] ? `, ${kits[words[H.KIT]]}` : '';
+    const { guns, rounds, mods } = this.names;
+    const fitted = mods.filter((_, i) => words[H.MODS] & 1 << i).map((m) => m.toLowerCase());
     const state = words[H.ACTION] ? ACTIONS[words[H.ACTION]]
       : words[H.JAMMED] ? 'JAMMED: press R'
         : `Magazine ${MAGAZINE[words[H.MAGAZINE]]}`;
     const spare = [words[H.SPARES] && `${words[H.SPARES]} spare`, words[H.LOOSE] && `${words[H.LOOSE]} loose`].filter(Boolean).join(', ') || 'no spares';
     return [
-      `${guns[words[H.GUN]]}${kit}`,
+      [guns[words[H.GUN]], ...fitted].join(', '),
       `${rounds[words[H.ROUND]] ?? 'chamber empty'}, ${MODES[words[H.MODE]]}`,
       state,
       `${spare}   Grenades ${words[H.GRENADES]}`,

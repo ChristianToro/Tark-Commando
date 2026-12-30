@@ -60,7 +60,7 @@ test "a whole raid can be won with loot, and lost" {
         if w.phase is .Out {
             won += 1
             assert w.leaving == tc.sim.LEAVE_TICKS
-            if w.rig.load.goods() > 0 && w.rig.load.worth() > w.brought { richer += 1 }
+            if w.rig.load.goods() > 0 && w.worth() > w.brought { richer += 1 }
         } else {
             lost += 1
         }

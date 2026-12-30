@@ -20,13 +20,20 @@ export const test = base.extend({
 });
 
 export async function open(page) {
-  await page.goto('/');
+  await page.goto('/?practice');
   await page.waitForFunction(() => window.tc);
 }
 
 // A whole raid played by the scripted bot, as an input log.
 export function botRaid(seed) {
   const { stdout, stderr, status } = spawnSync(replayTool, ['bot', String(seed)], { maxBuffer: 1 << 26 });
+  if (status !== 0) throw new Error(`replay tool failed: ${stderr}`);
+  return { log: stdout, summary: stderr.toString().trim() };
+}
+
+// The first raid of a new campaign, with the first quest taken on.
+export function campaignRaid(seed) {
+  const { stdout, stderr, status } = spawnSync(replayTool, ['campaign', String(seed)], { maxBuffer: 1 << 26 });
   if (status !== 0) throw new Error(`replay tool failed: ${stderr}`);
   return { log: stdout, summary: stderr.toString().trim() };
 }

@@ -1,8 +1,9 @@
 // Wraps the tc_* exports. Runs unchanged in the browser and in Node, so tests use the real one.
 
 export const INPUT_BYTES = 16;
-const FRAME_VERSION = 5;
+const FRAME_VERSION = 6;
 const SOUNDS = 25;
+const ORDER_BYTES = 32;
 
 export class Game {
   static async load(bytes, seed = 1n) {
@@ -13,7 +14,7 @@ export class Game {
   constructor(exports, seed) {
     this.x = exports;
     this.x.__wasm_call_ctors?.();
-    this.inputPtr = this.alloc(INPUT_BYTES);
+    this.inputPtr = this.alloc(ORDER_BYTES);
     this.outSize = 1024;
     this.outPtr = this.alloc(this.outSize);
     this.handle = 0n;
@@ -31,23 +32,46 @@ export class Game {
   // Views die whenever memory grows, so make them right before use.
   view(ptr, size) { return new DataView(this.x.memory.buffer, ptr, size); }
 
-  // `crowd` opens the stress test with that many enemies.
-  open(seed, crowd = 0) {
+  // Opens a campaign from a save, or a new one from `new SEED`. False, changing nothing, if it can't be
+  // read.
+  load(text) {
+    const bytes = new TextEncoder().encode(text);
+    const ptr = this.alloc(bytes.length);
+    new Uint8Array(this.x.memory.buffer, ptr, bytes.length).set(bytes);
+    const handle = this.x.tc_open(ptr, bytes.length);
+    this.x.blood_free(ptr, bytes.length);
+    if (!handle) return false;
     if (this.handle) this.close();
-    this.view(this.inputPtr, INPUT_BYTES).setBigUint64(0, seed, true);
-    this.view(this.inputPtr, INPUT_BYTES).setUint32(8, crowd, true);
-    this.handle = this.x.tc_open(this.inputPtr, INPUT_BYTES);
-    if (!this.handle) throw new Error('tc_open failed');
+    this.handle = handle;
+    return true;
   }
 
-  // `cmd` is one action on the bag screen (bags.js), or 0.
+  save() { return this.text((ptr, len) => this.x.tc_save(this.handle, ptr, len)); }
+
+  // One order in the bunker (bunker.js). Returns the number of the verdict: 1 is done.
+  order(op, { from = 0, x = 0, y = 0, to = 0, tx = 0, ty = 0, turned = 0 } = {}) {
+    const v = this.view(this.inputPtr, ORDER_BYTES);
+    [op, from, x, y, to, tx, ty, turned].forEach((n, i) => v.setInt32(i * 4, n, true));
+    const verdict = this.x.tc_command(this.handle, this.inputPtr, ORDER_BYTES);
+    if (verdict === 0) throw new Error('tc_command refused');
+    return verdict;
+  }
+
+  // Opens a practice raid. `crowd` opens the stress test with that many enemies.
+  open(seed, crowd = 0) {
+    if (!this.load(crowd ? `crowd ${seed} ${crowd}` : `practice ${seed}`)) throw new Error('tc_open failed');
+  }
+
+  // `cmd` is one action on the bag screen (bags.js), or 0. Returns false if there is no raid on.
   step(buttons, aimX, aimY, cmd = 0) {
     const v = this.view(this.inputPtr, INPUT_BYTES);
     v.setUint32(0, buttons, true);
     v.setInt32(4, aimX, true);
     v.setInt32(8, aimY, true);
     v.setUint32(12, cmd, true);
-    if (this.x.tc_step(this.handle, this.inputPtr, INPUT_BYTES) !== 1) throw new Error('tc_step refused');
+    const on = this.x.tc_step(this.handle, this.inputPtr, INPUT_BYTES);
+    if (on === 0) throw new Error('tc_step refused');
+    return on === 1;
   }
 
   // Runs an export that fills the shared output buffer, growing the buffer if it asks for more.
@@ -80,15 +104,18 @@ export class Game {
     return { width, height, cell, columns, pixels };
   }
 
-  // The names behind the gun, round and kit numbers in a frame.
+  // The names behind the numbers in a frame, and what each verdict says.
   names() { return this.json((ptr, len) => this.x.tc_names(ptr, len)); }
 
-  // The bag screen and raid report (core/view/panel.blood). Overwrites the last frame.
+  // The bag screen and raid report (core/view/panel.blood), or the bunker (core/view/bunker.blood) if no
+  // raid is on. Overwrites the last frame.
   panel() { return this.json((ptr, len) => this.x.tc_view(this.handle, ptr, len)); }
 
-  json(write) {
+  json(write) { return JSON.parse(this.text(write)); }
+
+  text(write) {
     const size = this.fill(write);
-    return JSON.parse(new TextDecoder().decode(new Uint8Array(this.x.memory.buffer, this.outPtr, size)));
+    return new TextDecoder().decode(new Uint8Array(this.x.memory.buffer, this.outPtr, size));
   }
 
   // Every sound as mono 22050 Hz samples from -1 to 1, indexed by sound id.

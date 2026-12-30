@@ -1,0 +1,31 @@
+/// One sitting at the game: a campaign and the raid going on in it, or the practice raid on its own.
+namespace tc.meta
+
+pub struct Session {
+    pub campaign: Campaign
+    /// The raid, while there is one. It stays up after it has ended, until the player has seen the report.
+    pub raid: Vec<tc.sim.World> = []
+}
+
+/// The practice raid. It never touches a campaign.
+pub fn Session.practice(move w: tc.sim.World) -> Session { Session { campaign: Campaign.empty(0), raid: [w] } }
+
+pub fn Session.of(move c: Campaign) -> Session { Session { campaign: c } }
+
+/// One tick. False if there is no raid, or the player has just seen the last of it.
+pub fn Session.step(mut s: Session, i: tc.sim.Input) -> bool {
+    if s.raid.is_empty() { return false }
+    s.raid[0].step(i)
+    // Settled at once, so leaving during the report changes nothing.
+    if s.campaign.in_raid && !(s.raid[0].phase is .Playing) { s.campaign.settle(s.raid[0]) }
+    if s.raid[0].over { s.raid.clear() }
+    !s.raid.is_empty()
+}
+
+pub fn Session.order(mut s: Session, o: Order) -> Verdict {
+    if !s.raid.is_empty() { return .Raid }
+    if o.op != OP_DEPLOY { return s.campaign.order(o) }
+    let .Some(w) = s.campaign.deploy() else { return .Room }
+    s.raid.push(w)
+    .Done
+}

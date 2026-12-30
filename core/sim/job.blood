@@ -1,0 +1,74 @@
+/// The goals of the quests taken on, as far as a raid can move them along. What counts for the
+/// campaign afterwards is decided in core/meta/campaign.blood.
+namespace tc.sim
+
+@derive(Copy)
+pub struct Job {
+    pub quest: i32
+    /// Which of the quest's goals this is.
+    pub goal: u64
+    pub what: tc.content.Goal
+    pub have: i32 = 0
+}
+
+pub fn Job.done(j: Job) -> bool { j.have >= j.what.count }
+
+/// How long it takes to mark a place.
+pub const MARK_TICKS: i32 = 150
+/// How close counts as being there.
+priv const THERE: i32 = 20 * PX
+
+/// The place a goal still needs a visit to, in 1/256 px.
+pub fn Job.spot(j: Job) -> Option<tc.math.Vec2> {
+    if j.done() { return .None }
+    match j.what.aim {
+        .Mark(p) | .Reach(p) => .Some(spot_of(p)),
+        .Fetch(t) => if t is .Relic(r) { .Some(spot_of(tc.content.relic_place(r))) } else { .None },
+        _ => .None,
+    }
+}
+
+priv fn spot_of(p: tc.content.Place) -> tc.math.Vec2 {
+    let (tx, ty) = p.at()
+    tc.math.Vec2 { x: tile_center(tx), y: tile_center(ty) }
+}
+
+/// Puts the things that quests want where they are to be found.
+pub fn World.place_relics(mut w: World) {
+    for j in w.jobs {
+        if j.what.aim is .Fetch(t) && t is .Relic(_) && j.spot() is .Some(at) {
+            let b = tc.meta.Bag.new(6, 5)
+            let _ = b.add(tc.meta.Item.of(t, 1))
+            w.loots.push(Loot { x: at.x, y: at.y, kind: .Parcel, bag: b, search: LootKind.Parcel.ticks() })
+        }
+    }
+}
+
+pub fn World.count_kill(mut w: World, kind: tc.content.FoeKind) {
+    for j in mut w.jobs {
+        let counts = match j.what.aim { .Kill => true, .KillKind(k) => k == kind, _ => false }
+        if counts && !j.done() { j.have += 1 }
+    }
+}
+
+/// Notices places reached, and marks the one being stood on.
+pub fn World.visit(mut w: World) {
+    let marking = false
+    for i in 0..w.jobs.len() {
+        let j = w.jobs[i]
+        let .Some(at) = j.spot() else { continue }
+        if tc.math.length(at.x - w.player.x, at.y - w.player.y) > THERE { continue }
+        if j.what.aim is .Reach(_) {
+            w.jobs[i].have = 1
+            w.fx.cue(.Pickup, w.player.x, w.player.y, w.tick)
+        } else if j.what.aim is .Mark(_) {
+            marking = true
+            if w.marking + 1 >= MARK_TICKS {
+                w.jobs[i].have = 1
+                w.fx.cue(.Pickup, w.player.x, w.player.y, w.tick)
+                marking = false
+            }
+        }
+    }
+    w.marking = if marking { w.marking + 1 } else { 0 }
+}

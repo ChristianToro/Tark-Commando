@@ -14,13 +14,14 @@ priv fn order(mut w: World, cmd: u32) { w.step(Input { buttons: 0, aim_x: 0, aim
 
 priv const NOWHERE: tc.meta.Spot = tc.meta.Spot { x: 0, y: 0 }
 
-/// Everything in the bags and on the ground, by worth, and how many places it takes.
+/// Everything in the bags, in hand and on the ground, by worth.
 priv fn all_worth(w: World) -> i32 {
     let n = w.rig.load.worth()
     for p in w.rig.load.bags[tc.meta.LOOT].items { n += p.item.worth() }
     for i in w.rig.load.dropped { n += i.worth() }
     for l in w.loots { for p in l.bag.items { n += p.item.worth() } }
     if w.player.armour.stands() { n += tc.meta.Item.vest(w.player.armour).worth() }
+    for g in w.rig.guns { n += tc.meta.gun_worth(g) }
     n
 }
 
@@ -94,6 +95,28 @@ test "with the bags open, the cursor moves neither the camera nor the gun" {
     assert w.aim.x == 470 * PX
 }
 
+test "guns and wounds can be seen to with the bags open, and a search waits for that" {
+    let w = room(YARD)
+    hold(mut w, BTN_USE, 1)
+    hold(mut w, 0, 9)
+    let left = w.loots[0].search
+    hold(mut w, 4 << GUN_SHIFT, 1)
+    assert w.screen && w.rig.held == 3 && w.rig.action is .Draw
+    hold(mut w, 0, 10)
+    assert w.loots[0].search >= left - 1
+    hold(mut w, 0, 50)
+    assert w.rig.action is .Ready && w.loots[0].search < left - 1
+    w.rig.guns[3].mag.rounds.truncate(3)
+    hold(mut w, BTN_RELOAD, 1)
+    assert w.rig.action is .Swap
+    hold(mut w, 0, 120)
+    assert w.screen && w.rig.guns[3].mag.count() == 30
+    w.player.body.heavy = 1
+    hold(mut w, BTN_HEAL, 1)
+    hold(mut w, 0, 70)
+    assert w.screen && w.player.body.heavy == 0
+}
+
 test "a dead enemy can be searched, and gives up the armour it wore" {
     let w = room(["#####", "#.C.#", "#.P.#", "#####"])
     let n: i32 = 0
@@ -125,6 +148,8 @@ test "a vest swaps with the one worn, and medicine can be used from the bags" {
 test "nothing is created or lost, whatever is ordered on the bag screen" (seed: u64) {
     let w = room(YARD)
     let rng = std.rand.seeded(seed)
+    // Practice kits come out of nowhere.
+    w.rig.practice = false
     let before = all_worth(w)
     let buttons: u32 = 0
     let piles = false
@@ -133,27 +158,12 @@ test "nothing is created or lost, whatever is ordered on the bag screen" (seed: 
             buttons = match rng.below(8) { 0 => BTN_BAG, 1 | 2 => BTN_USE, 3 => BTN_GRAB, 4 => BTN_RELOAD, 5 => rng.below(16).to_u32(), 6 => BTN_KIT, _ => 0 }
         }
         w.step(Input { buttons, aim_x: 0, aim_y: 0, cmd: rng.below(1_048_576).to_u32() })
-        assert all_worth(w) == before - chambered(w)
+        assert all_worth(w) == before
         for l in w.loots { if l.kind is .Pile { piles = true } }
         assert w.phase is .Playing || w.phase is .Out
         if w.phase is .Out { return }
     }
     assert piles
-}
-
-/// Rounds that went from the bags into guns since the start, by worth.
-priv fn chambered(w: World) -> i32 {
-    let fresh = Rig.sampler()
-    in_guns(w.rig) - in_guns(fresh)
-}
-
-priv fn in_guns(r: Rig) -> i32 {
-    let n: i32 = 0
-    for g in r.guns {
-        if g.chamber is .Some(c) { n += tc.meta.Thing.Ammo(c).value() }
-        for x in g.mag.rounds { n += tc.meta.Thing.Ammo(x).value() }
-    }
-    n
 }
 
 test "leaving takes holding out at the exit" {

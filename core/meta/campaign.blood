@@ -1,0 +1,573 @@
+/// The campaign between raids: the bunker, what is stashed there, trading, and quests. An order from
+/// the shell either happens completely or changes nothing.
+namespace tc.meta
+
+/// In the bunker the stash takes the place of the container being searched, so everything moves by the
+/// same rules as in a raid.
+pub const STASH: u64 = LOOT
+pub const STASH_W: i32 = 10
+pub const STASH_H: i32 = 24
+/// The guns carried and the armour worn, where an order names a bag.
+pub const GEAR: u64 = 3
+/// The place in `GEAR` of the armour, after the guns.
+pub const WORN: i32 = 9
+
+priv const START_MONEY: i32 = 1_000
+priv const MONEY_MAX: i32 = 1_000_000_000
+
+/// A quest taken on.
+pub struct Progress {
+    pub id: i32
+    pub done: bool = false
+    /// How far along each goal is, in the order of the quest's goals.
+    pub have: Vec<i32>
+}
+
+/// How the last raid ended, or was found to have ended when the save was opened.
+@derive(Copy, Eq, Show)
+pub enum News { None, Out, Dead, Late, Abandoned, Recovered }
+
+pub fn News.id(n: News) -> i32 { match n { .None => 0, .Out => 1, .Dead => 2, .Late => 3, .Abandoned => 4, .Recovered => 5 } }
+
+pub struct Campaign {
+    pub seed: u64
+    pub raids: i32 = 0
+    pub money: i32 = START_MONEY
+    /// What is carried into the next raid, and the stash.
+    pub load: Load
+    pub guns: Vec<tc.sim.Gun> = []
+    pub armour: tc.sim.Armour = tc.sim.Armour {}
+    pub quests: Vec<Progress> = []
+    /// A raid has begun and hasn't been settled. What is carried is what was taken in.
+    pub in_raid: bool = false
+    pub news: News = .None
+}
+
+pub fn Campaign.empty(seed: u64) -> Campaign {
+    Campaign { seed, load: Load { bags: [Bag.new(6, 4), Bag.new(6, 7), Bag.new(STASH_W, STASH_H)] } }
+}
+
+pub fn Campaign.new(seed: u64) -> Campaign {
+    let c = Campaign.empty(seed)
+    c.guns = [tc.sim.Gun.new(.Smg, .NineBall, 9_200)]
+    c.armour = tc.sim.Armour.vest()
+    for _ in 0..3 { c.load.keep(Item.mag(.Smg, .NineBall, 30)) }
+    for _ in 0..2 { c.load.keep(Item.of(.Grenade, 1)) }
+    c.load.keep(Item.of(.Cure(.Bandage), 3))
+    c.load.keep(Item.of(.Cure(.Medkit), 1))
+    let spare: Vec<Item> = [
+        Item.of_gun(tc.sim.Gun.new(.Pistol, .NineBall, 8_800)), Item.mag(.Pistol, .NineBall, 15), Item.mag(.Pistol, .NineBall, 15),
+        Item.mag(.Smg, .NineBall, 30), Item.mag(.Smg, .NineBall, 30), Item.mag(.Smg, .NineBall, 30),
+        Item.of(.Cure(.Bandage), 3), Item.of(.Cure(.Tourniquet), 1), Item.of(.Cure(.Painkillers), 1),
+    ]
+    for i in move spare { let _ = c.put(i) }
+    c
+}
+
+/// What came of an order.
+@derive(Copy, Eq, Show)
+pub enum Verdict { Done, Money, Room, Locked, Unwanted, Unfit, Nothing, Raid, Unfinished }
+
+pub const VERDICTS: [Verdict; 9] = [.Done, .Money, .Room, .Locked, .Unwanted, .Unfit, .Nothing, .Raid, .Unfinished]
+
+/// Zero is left for a bad handle.
+pub fn Verdict.id(v: Verdict) -> u32 {
+    match v { .Done => 1, .Money => 2, .Room => 3, .Locked => 4, .Unwanted => 5, .Unfit => 6, .Nothing => 7, .Raid => 8, .Unfinished => 9 }
+}
+
+pub fn Verdict.text(v: Verdict) -> str {
+    match v {
+        .Done => "", .Money => "Not enough scrip", .Room => "No room for that", .Locked => "They don't trust you with that yet",
+        .Unwanted => "They don't want that", .Unfit => "That doesn't fit", .Nothing => "Nothing to do", .Raid => "Not during a raid",
+        .Unfinished => "That isn't finished yet",
+    }
+}
+
+pub const OP_MOVE: i32 = 1
+pub const OP_SEND: i32 = 2
+/// Carry a gun, wear armour or fit a part.
+pub const OP_EQUIP: i32 = 3
+/// Put a carried gun or the worn armour in the stash.
+pub const OP_STRIP: i32 = 4
+pub const OP_BUY: i32 = 5
+pub const OP_SELL: i32 = 6
+pub const OP_REPAIR: i32 = 7
+pub const OP_FIT: i32 = 8
+pub const OP_UNFIT: i32 = 9
+pub const OP_ACCEPT: i32 = 10
+pub const OP_HAND_IN: i32 = 11
+pub const OP_DEPLOY: i32 = 12
+pub const OP_UNLOAD: i32 = 13
+/// Fill every magazine carried, from loose rounds in the stash first and then the shop.
+pub const OP_REFILL: i32 = 14
+
+/// `from`, `x` and `y` name an item by its bag and cell, or `GEAR` and a place in `x`. The rest depends
+/// on the order: where a move goes, or which offer, trader, quest, gun or slot in `to`.
+@derive(Copy)
+pub struct Order {
+    pub op: i32
+    pub from: i32 = 0
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub to: i32 = 0
+    pub tx: i32 = 0
+    pub ty: i32 = 0
+    pub turned: i32 = 0
+}
+
+pub const ORDER_BYTES: u64 = 32
+
+/// The caller guarantees `ORDER_BYTES` are there.
+pub fn Order.read(b: [u8]) -> Order {
+    let v: [i32; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i: u64 in 0..8 { v[i] = std.bytes.load_u32_le(b, i * 4).to_i32() }
+    Order { op: v[0], from: v[1], x: v[2], y: v[3], to: v[4], tx: v[5], ty: v[6], turned: v[7] }
+}
+
+/// Puts something in the stash. False if any of it doesn't fit.
+pub fn Campaign.put(mut c: Campaign, move item: Item) -> bool { c.load.bags[STASH].add(move item).is_none() }
+
+/// Puts any number of a plain thing in the stash, in stacks no larger than it allows.
+priv fn Campaign.put_many(mut c: Campaign, t: Thing, count: i32) -> bool {
+    let left = count
+    while left > 0 {
+        let n = std.num.min(left, t.stack())
+        if !c.put(Item.of(t, n)) { return false }
+        left -= n
+    }
+    true
+}
+
+priv fn Campaign.put_rounds(mut c: Campaign, rounds: [tc.content.Round]) -> bool {
+    for r in rounds { if !c.put(Item.of(.Ammo(r), 1)) { return false } }
+    true
+}
+
+pub fn Campaign.order(mut c: Campaign, o: Order) -> Verdict {
+    if c.in_raid { return .Raid }
+    // Tried on a copy, so an order that fails half way leaves no trace.
+    let next = c.clone()
+    let v = next.carry_out(o)
+    if v is .Done {
+        next.news = .None
+        c = next
+    }
+    v
+}
+
+priv fn Campaign.carry_out(mut c: Campaign, o: Order) -> Verdict {
+    match o.op {
+        tc.meta.OP_ACCEPT => return c.accept(o.to),
+        tc.meta.OP_HAND_IN => return c.hand_in(o.to),
+        tc.meta.OP_BUY => return c.buy(o.to),
+        tc.meta.OP_STRIP => return c.strip(o.x),
+        tc.meta.OP_FIT => return c.fit(o),
+        tc.meta.OP_UNFIT => return c.unfit(o),
+        tc.meta.OP_REFILL => return c.refill(),
+        _ => (),
+    }
+    if o.op == OP_REPAIR && o.from == GEAR.to_i32() { return c.repair_gear(o.x) }
+    if o.from < 0 || o.from > STASH.to_i32() { return .Nothing }
+    let from = o.from.to_u64()
+    let .Some(i) = c.load.bags[from].at(o.x, o.y) else { return .Nothing }
+    match o.op {
+        tc.meta.OP_MOVE => c.shift(from, i, o),
+        tc.meta.OP_SEND => if c.load.send(from, o.x, o.y) { .Done } else { .Room },
+        tc.meta.OP_EQUIP => c.equip(from, i),
+        tc.meta.OP_SELL => c.sell(from, i, o.to),
+        tc.meta.OP_REPAIR => c.repair_item(from, i),
+        tc.meta.OP_UNLOAD => c.unload(from, i),
+        _ => .Nothing,
+    }
+}
+
+/// Moves an item, or loads loose rounds into the magazine they are put on.
+priv fn Campaign.shift(mut c: Campaign, from: u64, i: u64, o: Order) -> Verdict {
+    if o.to < 0 || o.to > STASH.to_i32() { return .Nothing }
+    let to = o.to.to_u64()
+    if c.load.bags[from].items[i].item.thing is .Ammo(round) && c.load.bags[to].at(o.tx, o.ty) is .Some(j) && c.load.bags[to].items[j].item.thing is .Mag(gun) {
+        if round.info().calibre != gun.info().calibre { return .Unfit }
+        let room = c.load.bags[to].items[j].item.capacity - c.load.bags[to].items[j].item.rounds.len().to_i32()
+        let n = std.num.min(room, c.load.bags[from].items[i].item.count)
+        if n <= 0 { return .Room }
+        for _ in 0..n { c.load.bags[to].items[j].item.rounds.push(round) }
+        c.load.bags[from].reduce(i, n)
+        return .Done
+    }
+    if c.load.shift(from, o.x, o.y, to, Spot { x: o.tx, y: o.ty, turned: o.turned != 0 }) { .Done } else { .Room }
+}
+
+priv fn Campaign.unload(mut c: Campaign, from: u64, i: u64) -> Verdict {
+    let out: Vec<tc.content.Round> = []
+    std.mem.swap(mut out, mut c.load.bags[from].items[i].item.rounds)
+    let p = c.load.bags[from].items[i].item.gun.clone()
+    if p is .Some(old) {
+        let g = old.clone()
+        std.mem.swap(mut out, mut g.mag.rounds)
+        if g.chamber is .Some(r) { out.push(r) }
+        g.chamber = .None
+        c.load.bags[from].items[i].item.gun = .Some(g)
+    }
+    if out.is_empty() { return .Nothing }
+    if c.put_rounds(out) { .Done } else { .Room }
+}
+
+priv fn Campaign.equip(mut c: Campaign, from: u64, i: u64) -> Verdict {
+    match c.load.bags[from].items[i].item.thing {
+        .Gun(kind) => {
+            let p = c.load.bags[from].take(i)
+            let .Some(g) = std.mem.replace(mut p.item.gun, .None) else { return .Nothing }
+            let (at, swap) = tc.sim.place_for(c.guns, 0, kind)
+            if !swap {
+                c.guns.push(g)
+                return .Done
+            }
+            let old = std.mem.replace(mut c.guns[at], g)
+            if c.put(Item.of_gun(old)) { .Done } else { .Room }
+        }
+        .Vest(_) => {
+            let p = c.load.bags[from].take(i)
+            let old = c.armour
+            c.armour = p.item.armour
+            if old.class == 0 || c.put(Item.vest(old)) { .Done } else { .Room }
+        }
+        .Part(m) => {
+            // An empty slot is better than taking something off.
+            for empty in [true, false] {
+                for g in 0..c.guns.len() {
+                    if m.fits(c.guns[g].kind) && (!empty || c.guns[g].mods.get(m.slot()).is_none()) { return c.fit_to(g, from, i, m) }
+                }
+            }
+            .Unfit
+        }
+        _ => .Unfit,
+    }
+}
+
+priv fn Campaign.strip(mut c: Campaign, at: i32) -> Verdict {
+    if at == WORN {
+        if c.armour.class == 0 { return .Nothing }
+        let old = c.armour
+        c.armour = tc.sim.Armour {}
+        return if c.put(Item.vest(old)) { .Done } else { .Room }
+    }
+    if at < 0 || at >= c.guns.len().to_i32() { return .Nothing }
+    let g = c.guns.remove(at.to_u64()) ?? tc.sim.Gun.new(.Pistol, .NineScrap, 0)
+    if c.put(Item.of_gun(g)) { .Done } else { .Room }
+}
+
+/// Fits the part at `from`, `x`, `y` to the carried gun `to`.
+priv fn Campaign.fit(mut c: Campaign, o: Order) -> Verdict {
+    if o.from < 0 || o.from > STASH.to_i32() || o.to < 0 || o.to >= c.guns.len().to_i32() { return .Nothing }
+    let from = o.from.to_u64()
+    let .Some(i) = c.load.bags[from].at(o.x, o.y) else { return .Nothing }
+    if c.load.bags[from].items[i].item.thing is .Part(m) { c.fit_to(o.to.to_u64(), from, i, m) } else { .Unfit }
+}
+
+priv fn Campaign.fit_to(mut c: Campaign, gun: u64, from: u64, i: u64, m: tc.content.Mod) -> Verdict {
+    let mods = c.guns[gun].mods
+    let old = mods.get(m.slot())
+    if !mods.attach(m, c.guns[gun].kind) { return .Unfit }
+    let _ = c.load.bags[from].take(i)
+    c.refit(gun, mods, old)
+}
+
+priv fn Campaign.unfit(mut c: Campaign, o: Order) -> Verdict {
+    if o.to < 0 || o.to >= c.guns.len().to_i32() || o.x < 0 || o.x >= 4 { return .Nothing }
+    let gun = o.to.to_u64()
+    let mods = c.guns[gun].mods
+    let old = mods.get(tc.content.SLOTS[o.x.to_u64()])
+    if old.is_none() { return .Nothing }
+    mods.detach(tc.content.SLOTS[o.x.to_u64()])
+    c.refit(gun, mods, old)
+}
+
+/// Changes a carried gun's mods. The part taken off and any rounds that no longer fit go to the stash.
+priv fn Campaign.refit(mut c: Campaign, gun: u64, mods: tc.content.Mods, old: Option<tc.content.Mod>) -> Verdict {
+    let out: Vec<tc.content.Round> = []
+    c.guns[gun].fit(mods, mut out)
+    if old is .Some(m) && !c.put(Item.of(.Part(m), 1)) { return .Room }
+    if c.put_rounds(out) { .Done } else { .Room }
+}
+
+/// Earned from quests only, for now: see BACKLOG.md.
+pub fn Campaign.level(c: Campaign, t: tc.content.Trader) -> i32 {
+    let n: i32 = 1
+    for q in tc.content.quests() { if q.trader == t && c.finished(q.id) { n += 1 } }
+    std.num.min(n, tc.content.LEVEL_MAX)
+}
+
+priv fn Campaign.pay(mut c: Campaign, price: i32) -> bool {
+    if price > c.money { return false }
+    c.money -= price
+    true
+}
+
+priv fn Campaign.earn(mut c: Campaign, n: i32) { c.money = std.num.min(c.money + n, MONEY_MAX) }
+
+priv fn Campaign.buy(mut c: Campaign, i: i32) -> Verdict {
+    if i < 0 || i >= tc.content.OFFERS.len().to_i32() { return .Nothing }
+    let o = tc.content.OFFERS[i.to_u64()]
+    if c.level(o.trader) < o.level { return .Locked }
+    if !c.pay(o.price()) { return .Money }
+    if c.put(o.item()) { .Done } else { .Room }
+}
+
+/// What a trader gives for all of an item. 0 is not interested.
+pub fn offer_for(t: tc.content.Trader, i: Item) -> i32 { i.worth() * t.pays(i.thing) / 100 }
+
+priv fn Campaign.sell(mut c: Campaign, from: u64, i: u64, to: i32) -> Verdict {
+    if to < 0 || to >= tc.content.TRADERS.len().to_i32() { return .Nothing }
+    let pays = offer_for(tc.content.TRADERS[to.to_u64()], c.load.bags[from].items[i].item)
+    if pays <= 0 { return .Unwanted }
+    let _ = c.load.bags[from].take(i)
+    c.earn(pays)
+    .Done
+}
+
+priv fn mended(g: tc.sim.Gun) -> tc.sim.Gun {
+    let n = g.clone()
+    n.condition = tc.sim.CONDITION_MAX
+    n
+}
+
+/// What it costs to make a gun as good as new. 0 is nothing to repair.
+pub fn gun_repair(g: tc.sim.Gun) -> i32 { tc.content.percent_up(gun_worth(mended(g)) - gun_worth(g), tc.content.REPAIRS) }
+
+pub fn armour_repair(a: tc.sim.Armour) -> i32 {
+    if a.class == 0 { return 0 }
+    tc.content.percent_up(Item.vest(tc.sim.Armour.of(a.class)).worth() - Item.vest(a).worth(), tc.content.REPAIRS)
+}
+
+pub fn Item.repair(i: Item) -> i32 {
+    if i.gun is .Some(g) { gun_repair(g) } else if i.thing is .Vest(_) { armour_repair(i.armour) } else { 0 }
+}
+
+priv fn Campaign.repair_gear(mut c: Campaign, at: i32) -> Verdict {
+    if at == WORN {
+        let price = armour_repair(c.armour)
+        if price == 0 { return .Nothing }
+        if !c.pay(price) { return .Money }
+        c.armour = tc.sim.Armour.of(c.armour.class)
+        return .Done
+    }
+    if at < 0 || at >= c.guns.len().to_i32() { return .Nothing }
+    let price = gun_repair(c.guns[at.to_u64()])
+    if price == 0 { return .Nothing }
+    if !c.pay(price) { return .Money }
+    c.guns[at.to_u64()].condition = tc.sim.CONDITION_MAX
+    .Done
+}
+
+priv fn Campaign.repair_item(mut c: Campaign, from: u64, i: u64) -> Verdict {
+    let price = c.load.bags[from].items[i].item.repair()
+    if price == 0 { return .Nothing }
+    if !c.pay(price) { return .Money }
+    let old = c.load.bags[from].items[i].item.gun.clone()
+    if old is .Some(g) {
+        c.load.bags[from].items[i].item.gun = .Some(mended(g))
+    } else {
+        c.load.bags[from].items[i].item.armour = tc.sim.Armour.of(c.load.bags[from].items[i].item.armour.class)
+    }
+    .Done
+}
+
+/// What a gun is filled with when there is nothing in it to go by.
+priv fn usual(k: tc.content.GunKind) -> tc.content.Round { match k { .Pistol | .Smg => .NineBall, _ => k.scrap() } }
+
+/// One more round, out of the stash or the shop.
+priv fn Campaign.fetch_round(mut c: Campaign, r: tc.content.Round) -> bool {
+    for i in 0..c.load.bags[STASH].items.len() {
+        if c.load.bags[STASH].items[i].item.thing == .Ammo(r) {
+            c.load.bags[STASH].reduce(i, 1)
+            return true
+        }
+    }
+    for o in tc.content.OFFERS {
+        if o.thing == .Ammo(r) && c.level(o.trader) >= o.level { return c.pay(tc.content.percent_up(Thing.Ammo(r).value(), tc.content.ASKS)) }
+    }
+    false
+}
+
+priv fn Campaign.refill(mut c: Campaign) -> Verdict {
+    let added = false
+    for g in 0..c.guns.len() {
+        let round = c.guns[g].mag.top() ?? c.guns[g].chamber ?? usual(c.guns[g].kind)
+        c.guns[g].feed()
+        while c.guns[g].mag.count() < c.guns[g].mag.capacity && c.fetch_round(round) {
+            c.guns[g].mag.rounds.push(round)
+            c.guns[g].feed()
+            added = true
+        }
+    }
+    for b in [CHEST, PACK] {
+        for i in 0..c.load.bags[b].items.len() {
+            let .Mag(kind) = c.load.bags[b].items[i].item.thing else { continue }
+            let round = c.load.bags[b].items[i].item.top() ?? usual(kind)
+            while c.load.bags[b].items[i].item.rounds.len().to_i32() < c.load.bags[b].items[i].item.capacity && c.fetch_round(round) {
+                c.load.bags[b].items[i].item.rounds.push(round)
+                added = true
+            }
+        }
+    }
+    if added { .Done } else { .Nothing }
+}
+
+pub fn Campaign.finished(c: Campaign, id: i32) -> bool {
+    for p in c.quests { if p.id == id { return p.done } }
+    false
+}
+
+/// Where a quest stands in the list of those taken on.
+pub fn Campaign.taken(c: Campaign, id: i32) -> Option<u64> {
+    for i in 0..c.quests.len() { if c.quests[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Campaign.offered(c: Campaign, q: tc.content.Quest) -> bool {
+    for id in q.after { if !c.finished(id) { return false } }
+    c.taken(q.id).is_none()
+}
+
+priv fn Campaign.accept(mut c: Campaign, id: i32) -> Verdict {
+    for q in tc.content.quests() {
+        if q.id != id { continue }
+        if !c.offered(q) { return .Nothing }
+        c.quests.push(Progress { id, have: Vec.filled<i32>(q.goals.len(), 0) })
+        return .Done
+    }
+    .Nothing
+}
+
+/// How many of a thing there are in the bunker, stash included.
+priv fn Campaign.owns(c: Campaign, t: Thing) -> i32 {
+    let n = c.load.count(t)
+    for p in c.load.bags[STASH].items { if p.item.thing == t { n += p.item.count } }
+    n
+}
+
+/// How far along a goal is. Things to fetch count while they are here.
+pub fn Campaign.so_far(c: Campaign, p: Progress, goal: u64, g: tc.content.Goal) -> i32 {
+    if p.done { return g.count }
+    std.num.min(if g.aim is .Fetch(t) { c.owns(t) } else { p.have[goal] }, g.count)
+}
+
+pub fn Campaign.ready(c: Campaign, p: Progress, q: tc.content.Quest) -> bool {
+    for i in 0..q.goals.len() { if c.so_far(p, i, q.goals[i]) < q.goals[i].count { return false } }
+    true
+}
+
+priv fn Campaign.hand_in(mut c: Campaign, id: i32) -> Verdict {
+    let .Some(at) = c.taken(id) else { return .Nothing }
+    if c.quests[at].done { return .Nothing }
+    for q in tc.content.quests() {
+        if q.id != id { continue }
+        if !c.ready(c.quests[at], q) { return .Unfinished }
+        for g in q.goals {
+            if g.aim is .Fetch(t) { for _ in 0..g.count { c.give_up(t) } }
+        }
+        c.quests[at].done = true
+        c.earn(q.money)
+        for r in q.items { if !c.put_many(r.0, r.1) { return .Room } }
+        return .Done
+    }
+    .Nothing
+}
+
+/// Takes one of a thing away, from the stash first.
+priv fn Campaign.give_up(mut c: Campaign, t: Thing) {
+    for i in 0..c.load.bags[STASH].items.len() {
+        if c.load.bags[STASH].items[i].item.thing == t {
+            c.load.bags[STASH].reduce(i, 1)
+            return
+        }
+    }
+    let _ = c.load.spend(t)
+}
+
+/// What the quests taken on still want from a raid.
+pub fn Campaign.jobs(c: Campaign) -> Vec<tc.sim.Job> {
+    let all: Vec<tc.sim.Job> = []
+    for q in tc.content.quests() {
+        let .Some(at) = c.taken(q.id) else { continue }
+        if c.quests[at].done { continue }
+        for i in 0..q.goals.len() {
+            let have = c.so_far(c.quests[at], i, q.goals[i])
+            if have < q.goals[i].count { all.push(tc.sim.Job { quest: q.id, goal: i, what: q.goals[i], have }) }
+        }
+    }
+    all
+}
+
+/// Starts a raid with a copy of what is carried, so the campaign still holds what was taken in if the
+/// game crashes. Someone with no gun is lent one.
+pub fn Campaign.deploy(mut c: Campaign) -> Option<tc.sim.World> {
+    if c.in_raid { return .None }
+    // Spare magazines take the size of the gun they are for.
+    let next = c.clone()
+    let out: Vec<tc.content.Round> = []
+    for g in mut next.guns {
+        g.fit(g.mods, mut out)
+        tc.sim.fit_spares(mut next.load, g.kind, g.stats.capacity, mut out)
+    }
+    if !next.put_rounds(out) { return .None }
+    for g in mut next.guns {
+        g.jammed = false
+        g.feed()
+    }
+    next.raids += 1
+    next.in_raid = true
+    next.news = .None
+    c = next
+    let guns = c.guns.clone()
+    let load = Load { bags: [c.load.bags[CHEST].clone(), c.load.bags[PACK].clone(), Bag.new(0, 0)] }
+    if guns.is_empty() {
+        guns.push(tc.sim.Gun.new(.Pistol, .NineScrap, 6_000))
+        for _ in 0..2 { load.keep(Item.mag(.Pistol, .NineScrap, 15)) }
+        load.keep(Item.of(.Cure(.Bandage), 1))
+    }
+    .Some(tc.sim.World.raid(std.rand.splitmix_word(c.seed, c.raids.to_u64()), tc.sim.Rig.of(guns, load), c.armour, c.jobs()))
+}
+
+priv fn Campaign.lose_everything(mut c: Campaign) {
+    c.guns = []
+    c.armour = tc.sim.Armour {}
+    for b in [CHEST, PACK] { c.load.bags[b].items.clear() }
+}
+
+/// Takes in the result of a raid. Kills and marked places count even for the dead; the rest takes
+/// getting out.
+pub fn Campaign.settle(mut c: Campaign, w: tc.sim.World) {
+    if !c.in_raid || w.phase is .Playing { return }
+    c.in_raid = false
+    let out = w.phase is .Out
+    c.news = match w.phase { .Out => .Out, .Late => .Late, _ => .Dead }
+    if out {
+        c.guns = w.rig.guns.clone()
+        c.armour = w.player.armour
+        for b in [CHEST, PACK] { c.load.bags[b] = w.rig.load.bags[b].clone() }
+    } else {
+        c.lose_everything()
+    }
+    for j in w.jobs {
+        let .Some(at) = c.taken(j.quest) else { continue }
+        match j.what.aim {
+            .Kill | .KillKind(_) | .Mark(_) => { c.quests[at].have[j.goal] = j.have }
+            .Reach(_) => { if out { c.quests[at].have[j.goal] = j.have } }
+            .Survive => { if out { c.quests[at].have[j.goal] = j.have + 1 } }
+            .Fetch(_) => (),
+        }
+    }
+}
+
+/// Picks up from a save. A raid that was still going is lost, unless the game crashed.
+pub fn Campaign.resume(mut c: Campaign, crashed: bool) {
+    if !c.in_raid { return }
+    c.in_raid = false
+    if crashed {
+        c.news = .Recovered
+    } else {
+        c.lose_everything()
+        c.news = .Abandoned
+    }
+}

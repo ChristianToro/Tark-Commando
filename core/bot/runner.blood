@@ -15,24 +15,29 @@ pub struct Bot {
     pub loots: bool = true
     done: Vec<bool> = []
     nav: tc.sim.Nav
-    /// Ticks spent on the current container, so it can't get stuck on one.
+    /// Places its quests send it to, each with the steps there from every tile.
+    errands: Vec<Errand> = []
+    /// The container it is going for, and ticks spent on that, so it can't get stuck on one.
+    chasing: Option<u64> = .None
+    spent: i32 = 0
+}
+
+priv struct Errand {
+    job: u64
+    steps: Vec<i32>
+    /// Ticks spent there, so it gives up on what it can't do.
     spent: i32 = 0
 }
 
 /// How far it goes out of its way.
 priv const DETOUR: i32 = 110 * 256
 priv const PATIENCE: i32 = 400
+priv const ERRAND_PATIENCE: i32 = 1200
 
-/// Flood-fills the walkable tiles from the north gate. Nothing is assumed broken.
-pub fn Bot.new(g: tc.sim.Grid, fights: bool) -> Bot {
+/// Steps to the nearest of `queue` for every tile, or -1. Nothing is assumed broken.
+priv fn flood(g: tc.sim.Grid, move queue: Vec<i32>) -> Vec<i32> {
     let steps: Vec<i32> = Vec.filled<i32>(g.tiles.len(), -1)
-    let queue: Vec<i32> = Vec.with_capacity<i32>(g.tiles.len())
-    for i in 0..g.tiles.len() {
-        if g.tiles[i] == tc.sim.T_EXIT {
-            steps[i] = 0
-            queue.push(i.to_i32())
-        }
-    }
+    for i in queue { steps[i.to_u64()] = 0 }
     let head: u64 = 0
     while head < queue.len() {
         let i = queue[head]
@@ -47,7 +52,36 @@ pub fn Bot.new(g: tc.sim.Grid, fights: bool) -> Bot {
             }
         }
     }
-    Bot { steps, fights, nav: tc.sim.Nav.new(g.tiles.len()) }
+    steps
+}
+
+pub fn Bot.new(g: tc.sim.Grid, fights: bool) -> Bot {
+    let gate: Vec<i32> = []
+    for i in 0..g.tiles.len() { if g.tiles[i] == tc.sim.T_EXIT { gate.push(i.to_i32()) } }
+    Bot { steps: flood(g, gate), fights, nav: tc.sim.Nav.new(g.tiles.len()) }
+}
+
+/// Plans a visit to every place its quests want.
+pub fn Bot.take_errands(mut b: Bot, w: tc.sim.World) {
+    for i in 0..w.jobs.len() {
+        if w.jobs[i].spot() is .Some(at) {
+            let start: Vec<i32> = [at.y / tc.sim.TILE * w.grid.w + at.x / tc.sim.TILE]
+            b.errands.push(Errand { job: i, steps: flood(w.grid, start) })
+        }
+    }
+}
+
+/// The errand to run now.
+priv fn Bot.errand(mut b: Bot, w: tc.sim.World) -> Option<u64> {
+    let here = (w.player.y / tc.sim.TILE * w.grid.w + w.player.x / tc.sim.TILE).to_u64()
+    for i in 0..b.errands.len() {
+        let j = w.jobs[b.errands[i].job]
+        let got = match j.what.aim { .Fetch(t) => w.rig.load.count(t) > 0, _ => j.done() }
+        if got || b.errands[i].spent > ERRAND_PATIENCE { continue }
+        if b.errands[i].steps[here] == 0 { b.errands[i].spent += 1 }
+        return .Some(i)
+    }
+    .None
 }
 
 pub fn Bot.reaches(b: Bot, g: tc.sim.Grid, x: i32, y: i32) -> bool {
@@ -55,17 +89,17 @@ pub fn Bot.reaches(b: Bot, g: tc.sim.Grid, x: i32, y: i32) -> bool {
 }
 
 /// The centre of the next tile on the route.
-priv fn Bot.next(b: Bot, w: tc.sim.World) -> tc.math.Vec2 {
+priv fn next(steps: Vec<i32>, w: tc.sim.World) -> tc.math.Vec2 {
     let g = w.grid.w
     let tx = w.player.x / tc.sim.TILE
     let ty = w.player.y / tc.sim.TILE
     let best = tc.math.Vec2 { x: tx, y: ty }
-    let least = b.steps[(ty * g + tx).to_u64()]
+    let least = steps[(ty * g + tx).to_u64()]
     for d in AROUND {
         let nx = tx + d.0
         let ny = ty + d.1
         if w.grid.blocks(nx, ny, .Feet) { continue }
-        let s = b.steps[(ny * g + nx).to_u64()]
+        let s = steps[(ny * g + nx).to_u64()]
         if s >= 0 && s < least {
             least = s
             best = tc.math.Vec2 { x: nx, y: ny }
@@ -144,7 +178,7 @@ pub fn Bot.input(mut b: Bot, w: tc.sim.World) -> tc.sim.Input {
             }
         }
     }
-    let goal = b.next(w)
+    let goal = if b.errand(w) is .Some(e) { next(b.errands[e].steps, w) } else { next(b.steps, w) }
     let look = tc.math.Vec2 { x: goal.x, y: goal.y }
     let buttons: u32 = 0
     let gx = goal.x - p.x
@@ -170,6 +204,10 @@ pub fn Bot.input(mut b: Bot, w: tc.sim.World) -> tc.sim.Input {
         if w.tick % 2 == 0 { buttons |= tc.sim.BTN_BAG }
     } else if prize is .Some(i) {
         let l = w.loots[i]
+        if b.chasing != .Some(i) {
+            b.chasing = .Some(i)
+            b.spent = 0
+        }
         b.spent += 1
         if w.in_reach() == .Some(i) {
             if w.tick % 2 == 0 { buttons |= tc.sim.BTN_GRAB }
@@ -187,7 +225,6 @@ pub fn Bot.input(mut b: Bot, w: tc.sim.World) -> tc.sim.Input {
             b.spent = 0
         }
     } else {
-        b.spent = 0
         buttons |= steer(gx, gy)
         if gun.mag.count() * 2 < gun.mag.capacity && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
     }

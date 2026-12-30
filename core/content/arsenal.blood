@@ -159,6 +159,28 @@ pub enum Mod { Suppressor, Brake, RedDot, Scope, Extended, QuickPull, HeavyStock
 
 pub const MODS: [Mod; 8] = [.Suppressor, .Brake, .RedDot, .Scope, .Extended, .QuickPull, .HeavyStock, .FoldingStock]
 
+pub const SLOTS: [Slot; 4] = [.Muzzle, .Optic, .Magazine, .Stock]
+
+pub fn Slot.name(s: Slot) -> str { match s { .Muzzle => "Muzzle", .Optic => "Optic", .Magazine => "Magazine", .Stock => "Stock" } }
+
+pub fn Mod.id(m: Mod) -> i32 {
+    match m { .Suppressor => 0, .Brake => 1, .RedDot => 2, .Scope => 3, .Extended => 4, .QuickPull => 5, .HeavyStock => 6, .FoldingStock => 7 }
+}
+
+pub fn Mod.name(m: Mod) -> str {
+    match m {
+        .Suppressor => "Suppressor", .Brake => "Muzzle brake", .RedDot => "Red dot", .Scope => "Scope", .Extended => "Extended magazine",
+        .QuickPull => "Quick-pull magazine", .HeavyStock => "Heavy stock", .FoldingStock => "Folding stock",
+    }
+}
+
+pub fn Stat.name(s: Stat) -> str {
+    match s {
+        .Spread => "spread", .Hip => "hip spread", .Recoil => "recoil", .Ergonomics => "handling", .Range => "range", .Noise => "noise",
+        .Capacity => "capacity", .Reload => "reload time", .Zoom => "zoom",
+    }
+}
+
 pub fn Mod.slot(m: Mod) -> Slot {
     match m {
         .Suppressor | .Brake => .Muzzle,
@@ -228,7 +250,26 @@ pub fn GunKind.stats(k: GunKind, a: Mods) -> Stats {
     out
 }
 
-/// Ready-made sets of mods, until guns can be modded in the bunker (M5).
+pub fn Mods.get(a: Mods, s: Slot) -> Option<Mod> { match s { .Muzzle => a.muzzle, .Optic => a.optic, .Magazine => a.magazine, .Stock => a.stock } }
+
+/// Empties a slot.
+pub fn Mods.detach(mut a: Mods, s: Slot) {
+    match s {
+        .Muzzle => { a.muzzle = .None }
+        .Optic => { a.optic = .None }
+        .Magazine => { a.magazine = .None }
+        .Stock => { a.stock = .None }
+    }
+}
+
+/// The mods on a gun as one bit each, in the order of `MODS`.
+pub fn Mods.mask(a: Mods) -> i32 {
+    let n: i32 = 0
+    for s in SLOTS { if a.get(s) is .Some(m) { n |= 1i32 << m.id() } }
+    n
+}
+
+/// Ready-made sets of mods, for trying things out on the practice raid.
 pub const KITS: i32 = 3
 
 pub fn kit(id: i32, k: GunKind) -> Mods {

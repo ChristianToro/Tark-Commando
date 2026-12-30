@@ -1,0 +1,93 @@
+/// The quests, as a table, and the places on the maps they send you to. How they are tracked is in
+/// core/sim/job.blood during a raid and core/meta/campaign.blood between raids.
+namespace tc.content
+
+/// Spots on Freight Yard, in tiles.
+@derive(Copy, Eq, Show)
+pub enum Place { Office, Warehouse, EastPost }
+
+pub const PLACES: [Place; 3] = [.Office, .Warehouse, .EastPost]
+
+pub fn Place.at(p: Place) -> (i32, i32) { match p { .Office => (12, 64), .Warehouse => (22, 31), .EastPost => (39, 22) } }
+
+pub fn Place.name(p: Place) -> str {
+    match p { .Office => "the yard office", .Warehouse => "the middle of the warehouse", .EastPost => "the watch post on the east lane" }
+}
+
+/// Where a quest item waits while somebody wants it.
+pub fn relic_place(r: tc.meta.Relic) -> Place { match r { .Samples => .Office } }
+
+/// What a goal counts.
+@derive(Copy, Eq, Show)
+pub enum Aim {
+    Kill
+    KillKind(FoeKind)
+    /// Handed over in the bunker.
+    Fetch(tc.meta.Thing)
+    /// Stand there until it is marked.
+    Mark(Place)
+    /// Go there and get out alive, in one raid.
+    Reach(Place)
+    /// Get out alive.
+    Survive
+}
+
+@derive(Copy)
+pub struct Goal {
+    pub aim: Aim
+    pub count: i32 = 1
+}
+
+pub fn FoeKind.plural(k: FoeKind) -> str {
+    match k { .Stray => "strays", .Raider => "raiders", .Custodian => "custodians", .Marksman => "marksmen", .Nest => "machine-gun nests" }
+}
+
+pub fn Goal.text(g: Goal) -> str {
+    match g.aim {
+        .Kill => "Kill ${g.count} enemies",
+        .KillKind(k) => "Kill ${g.count} ${k.plural()}",
+        .Fetch(t) => if t is .Relic(r) { "Bring back the ${t.name().lower()} from ${relic_place(r).name()}" } else { "Bring ${g.count} x ${t.name()}" },
+        .Mark(p) => "Mark ${p.name()}",
+        .Reach(p) => "Reach ${p.name()} and get out alive",
+        .Survive => if g.count == 1 { "Get out alive" } else { "Get out alive ${g.count} times" },
+    }
+}
+
+pub struct Quest {
+    /// Never changes once a save has used it.
+    pub id: i32
+    pub trader: Trader
+    /// Quests to finish first.
+    pub after: Vec<i32> = []
+    pub title: str
+    pub brief: str
+    pub goals: Vec<Goal>
+    pub money: i32
+    pub items: Vec<(tc.meta.Thing, i32)> = []
+}
+
+/// The opening of the campaign. The rest arrives with the other maps in M6.
+pub fn quests() -> Vec<Quest> {
+    [
+        Quest {
+            id: 1, trader: .Broker, title: "Proof of Life",
+            brief: "Everyone behind the cordon says they can handle the yard. Go in, thin them out, and walk back here on your own feet. Then we talk.",
+            goals: [Goal { aim: .Kill, count: 5 }, Goal { aim: .Survive }], money: 600, items: [(.Grenade, 2)],
+        },
+        Quest {
+            id: 2, trader: .Medic, after: [1], title: "Cold Chain",
+            brief: "Halden left a sample case in the yard office when they ran. I want to know what my patients were breathing. Don't open it.",
+            goals: [Goal { aim: .Fetch(.Relic(.Samples)) }], money: 500, items: [(.Cure(.Medkit), 1), (.Cure(.Bandage), 3)],
+        },
+        Quest {
+            id: 3, trader: .Quartermaster, after: [1], title: "Inventory Control",
+            brief: "Raiders sleep in my warehouse. Put a marker in the middle of it so my people can find it in the dark, and remove a few tenants.",
+            goals: [Goal { aim: .Mark(.Warehouse) }, Goal { aim: .KillKind(.Raider), count: 4 }], money: 800, items: [(.Part(.RedDot), 1)],
+        },
+        Quest {
+            id: 4, trader: .Broker, after: [2, 3], title: "Line of Sight",
+            brief: "There is a watch post on the east lane that looks straight at the pump station. See who is using it. A look is worthless if you don't come back with it.",
+            goals: [Goal { aim: .Reach(.EastPost) }], money: 1200, items: [(.Good(.Papers), 1)],
+        },
+    ]
+}

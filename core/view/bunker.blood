@@ -1,0 +1,104 @@
+/// The bunker, as JSON for the shell to lay out: gear, stash, traders and quests.
+namespace tc.view
+
+@derive(std.Json)
+pub struct Bunker {
+    pub money: i32
+    pub raids: i32
+    /// `News.id`: how the last raid ended.
+    pub news: i32
+    pub bags: Vec<BagView>
+    pub guns: Vec<GunCard>
+    pub armour: Option<ItemView>
+    pub traders: Vec<TraderView>
+    pub quests: Vec<QuestView>
+}
+
+@derive(std.Json)
+pub struct GunCard {
+    pub item: ItemView
+    pub slots: Vec<SlotView>
+}
+
+/// The name is empty while nothing is fitted.
+@derive(std.Json)
+pub struct SlotView {
+    pub slot: str
+    pub name: str
+}
+
+@derive(std.Json)
+pub struct TraderView {
+    pub name: str
+    pub role: str
+    pub level: i32
+    pub offers: Vec<OfferView>
+}
+
+@derive(std.Json)
+pub struct OfferView {
+    /// The number an order uses for it.
+    pub id: u64
+    pub item: ItemView
+    pub price: i32
+    pub level: i32
+}
+
+@derive(std.Json)
+pub struct QuestView {
+    pub id: i32
+    pub trader: str
+    pub title: str
+    pub brief: str
+    /// "offered", "active", "ready" or "done". The ones still locked aren't listed.
+    pub state: str
+    pub goals: Vec<JobView>
+    pub reward: str
+}
+
+priv const FLAT: tc.meta.Spot = tc.meta.Spot { x: 0, y: 0 }
+
+priv fn quest_view(c: tc.meta.Campaign, q: tc.content.Quest) -> Option<QuestView> {
+    let state = "offered"
+    let have: Vec<i32> = Vec.filled<i32>(q.goals.len(), 0)
+    if c.taken(q.id) is .Some(at) {
+        let p = c.quests[at]
+        state = if p.done { "done" } else if c.ready(p, q) { "ready" } else { "active" }
+        for i in 0..q.goals.len() { have[i] = c.so_far(p, i, q.goals[i]) }
+    } else if !c.offered(q) {
+        return .None
+    }
+    let goals: Vec<JobView> = []
+    for i in 0..q.goals.len() { goals.push(JobView { text: q.goals[i].text(), have: have[i], count: q.goals[i].count, place: "" }) }
+    let reward = "${q.money} scrip"
+    for r in q.items { reward.push(if r.1 > 1 { ", ${r.1} x ${r.0.name()}" } else { ", ${r.0.name()}" }) }
+    .Some(QuestView { id: q.id, trader: q.trader.name(), title: q.title.clone(), brief: q.brief.clone(), state, goals, reward })
+}
+
+pub fn bunker(c: tc.meta.Campaign) -> str {
+    let bags: Vec<BagView> = [
+        bag_view(tc.meta.CHEST, "Chest rig", c.load.bags[tc.meta.CHEST], .Priced),
+        bag_view(tc.meta.PACK, "Backpack", c.load.bags[tc.meta.PACK], .Priced),
+        bag_view(tc.meta.STASH, "Stash", c.load.bags[tc.meta.STASH], .Priced),
+    ]
+    let guns: Vec<GunCard> = []
+    for g in c.guns {
+        let slots = [SlotView { slot: s.name(), name: match g.mods.get(s) { .Some(m) => m.name(), .None => "" } } for s in tc.content.SLOTS]
+        guns.push(GunCard { item: item_view(tc.meta.Item.of_gun(g.clone()), FLAT, true), slots })
+    }
+    let traders: Vec<TraderView> = []
+    for t in tc.content.TRADERS {
+        let offers: Vec<OfferView> = []
+        for i in 0..tc.content.OFFERS.len() {
+            let o = tc.content.OFFERS[i]
+            if o.trader == t { offers.push(OfferView { id: i, item: item_view(o.item(), FLAT, false), price: o.price(), level: o.level }) }
+        }
+        traders.push(TraderView { name: t.name(), role: t.role(), level: c.level(t), offers })
+    }
+    let quests: Vec<QuestView> = []
+    for q in tc.content.quests() { if quest_view(c, q) is .Some(v) { quests.push(v.clone()) } }
+    std.json.encode(Bunker {
+        money: c.money, raids: c.raids, news: c.news.id(), bags, guns,
+        armour: if c.armour.class == 0 { .None } else { .Some(item_view(tc.meta.Item.vest(c.armour), FLAT, true)) }, traders, quests,
+    })
+}

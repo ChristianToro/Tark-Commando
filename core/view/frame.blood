@@ -4,22 +4,23 @@
 ///   phase ticks, the weaker of head and thorax in percent, magazine (0 full, 1 about half, 2 nearly empty, 3 empty, 4 unknown),
 ///   grenades, kills, hurt ticks, crosshair gap in pixels, gun, fire mode (0 semi, 1 burst, 2 auto),
 ///   round chambered or -1, action (`Action.id`, 7 + `Med.id` while using medicine, or 12 while searching), its progress 0..1024, jammed, spare magazines,
-///   loose rounds, armour class, armour left in percent, gun condition in percent, kit, sights
+///   loose rounds, armour class, armour left in percent, gun condition in percent, mods fitted (one bit each, `Mods.mask`), sights
 ///   0..1024, preferred round or -1,
 ///   five zones in percent (head, thorax, stomach, arms, legs), then zones with light bleeds, heavy
 ///   bleeds and breaks (one bit each), ticks of painkiller left, five medicine counts (`MEDS`), the
 ///   medicine the heal key would use or -1, in pain, bag screen open, goods carried in worth,
 ///   ticks left in the raid, what is in reach to search (`LootKind.id`) or -1, the exit stood in
 ///   (`Way.id`) or -1, whether it can be used, how far along leaving is 0..1024, ticks left of the
-///   reinforcements warning, the price of the truck, one spare.
-///   Gun, round and kit numbers index the names in `catalogue`.
+///   reinforcements warning, the price of the truck, how far along marking a place is
+///   0..1024.
+///   Gun, round and mod numbers index the names in `catalogue`.
 /// Sprite (4 words): atlas cell, x, y, alpha 0..255. In draw order.
 /// Line (5 words): x0, y0, x1, y1, alpha. A negative alpha is a red aiming line.
 /// Cue (4 words): sequence number, sound id, x, y.
 /// Positions are world coordinates in 1/256 px unless noted.
 namespace tc.view
 
-pub const FRAME_VERSION: u32 = 5
+pub const FRAME_VERSION: u32 = 6
 pub const HEADER_BYTES: u64 = 224
 
 /// Writes while there is room and keeps counting when there isn't.
@@ -162,15 +163,17 @@ priv fn magazine(r: tc.sim.Rig) -> i32 {
 priv fn round_id(r: Option<tc.content.Round>) -> i32 { match r { .Some(x) => x.id(), .None => -1 } }
 
 /// In the order of `LootKind.id`.
-priv const KINDS: [tc.sim.LootKind; 9] = [.Body, .Grenades, .Medkit, .Medicine, .Ammo, .Vest, .Case, .Tools, .Pile]
+priv const KINDS: [tc.sim.LootKind; 10] = [.Body, .Grenades, .Medkit, .Medicine, .Ammo, .Vest, .Case, .Tools, .Pile, .Parcel]
 
 /// Names for the numbers in a frame, as JSON, so the shell keeps no list of its own.
 pub fn catalogue() -> str {
     let guns = std.text.join([g.name() for g in tc.content.GUNS], "\",\"")
     let rounds = std.text.join([r.name() for r in tc.content.ROUNDS], "\",\"")
     let loot = std.text.join([k.name() for k in KINDS], "\",\"")
+    let mods = std.text.join([m.name() for m in tc.content.MODS], "\",\"")
     let ways = std.text.join([e.name() for e in tc.sim.WAYS], "\",\"")
-    "{\"guns\":[\"$guns\"],\"rounds\":[\"$rounds\"],\"kits\":[\"bare\",\"assault kit\",\"quiet kit\"],\"loot\":[\"$loot\"],\"ways\":[\"$ways\"]}"
+    let verdicts = std.text.join([v.text() for v in tc.meta.VERDICTS], "\",\"")
+    "{\"verdicts\":[\"\",\"$verdicts\"],\"guns\":[\"$guns\"],\"rounds\":[\"$rounds\"],\"mods\":[\"$mods\"],\"loot\":[\"$loot\"],\"ways\":[\"$ways\"]}"
 }
 
 /// Writes the frame and returns its size. If that is more than `out` holds, the contents are
@@ -194,13 +197,17 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
         if visible(cam, k.x, k.y) && sight.at(k.x / tc.sim.TILE, k.y / tc.sim.TILE) {
             let cell = match k.kind {
                 .Grenades => tc.art.BOX_GRENADES, .Medkit => tc.art.BOX_MEDKIT, .Ammo => tc.art.BOX_AMMO, .Vest => tc.art.BOX_VEST,
-                .Medicine => tc.art.BOX_MEDICINE, .Case => tc.art.BOX_CASE, .Tools => tc.art.BOX_TOOLS, .Pile => tc.art.PILE, .Body => tc.art.TAG,
+                .Medicine => tc.art.BOX_MEDICINE, .Case | .Parcel => tc.art.BOX_CASE, .Tools => tc.art.BOX_TOOLS, .Pile => tc.art.PILE, .Body => tc.art.TAG,
             }
             let full = k.tempting()
             // A body is drawn already: it only needs a sign that it hasn't been searched.
             if k.kind is .Body | .Pile && !full { continue }
             p.sprite(mut out, mut n, fx + cell, k.x, k.y, if full { 255 } else { EMPTIED })
         }
+    }
+    // A tag shows the places a quest wants marked or looked at.
+    for j in w.jobs {
+        if j.what.aim is .Mark(_) | .Reach(_) && j.spot() is .Some(at) && visible(cam, at.x, at.y) { p.sprite(mut out, mut n, fx + tc.art.TAG, at.x, at.y, 255) }
     }
     for s in w.foes {
         if s.mood is .Dead || !visible(cam, s.x, s.y) { continue }
@@ -287,12 +294,12 @@ pub fn frame(w: tc.sim.World, mut out: [u8]) -> u64 {
         FRAME_VERSION.to_i32(), n, lines, cues, cam.x, cam.y, w.aim.x, w.aim.y,
         phase, w.phase_ticks, std.num.min(me.body.percent(0), me.body.percent(1)), magazine(w.rig), w.rig.load.count(.Grenade), w.kills, me.hurt, gap,
         gun.kind.id(), tc.sim.mode_id(gun.mode), round_id(gun.chamber), action, progress, if gun.jammed { 1 } else { 0 }, w.rig.spare_count(), w.rig.loose_count(),
-        me.armour.class, me.armour.left * 100 / me.armour.full, gun.condition / 100, gun.kit, w.rig.aim, round_id(gun.prefer),
+        me.armour.class, me.armour.left * 100 / me.armour.full, gun.condition / 100, gun.mods.mask(), w.rig.aim, round_id(gun.prefer),
         me.body.percent(0), me.body.percent(1), me.body.percent(2), me.body.percent(3), me.body.percent(4),
         me.body.light.to_i32(), me.body.heavy.to_i32(), me.body.broken.to_i32(), me.body.relief,
         pouch.count[0], pouch.count[1], pouch.count[2], pouch.count[3], pouch.count[4],
         next, if me.body.pain() { 1 } else { 0 }, if w.screen { 1 } else { 0 }, w.rig.load.goods(),
-        time, near, here, if can { 1 } else { 0 }, w.leaving * 1024 / tc.sim.LEAVE_TICKS, w.alarm, tc.sim.FARE, 0,
+        time, near, here, if can { 1 } else { 0 }, w.leaving * 1024 / tc.sim.LEAVE_TICKS, w.alarm, tc.sim.FARE, w.marking * 1024 / tc.sim.MARK_TICKS,
     ] { head.word(mut out, v) }
     p.at
 }

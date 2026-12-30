@@ -41,13 +41,53 @@
   .item.lifted { opacity: .35; }
   .item.ghost { pointer-events: none; opacity: .85; z-index: 1; }
   .count { position: absolute; right: calc(1 * var(--px, 1px)); bottom: 0; font-size: calc(6 * var(--px, 1px)); }
-  .exits { font-size: calc(6 * var(--px, 1px)); }
-  #detail { position: absolute; left: 25%; right: 25%; bottom: 3%; text-align: center; font-size: calc(6 * var(--px, 1px)); }
+  #middle { position: absolute; left: 28%; width: 46%; top: 9%; font-size: calc(5.5 * var(--px, 1px)); }
+  #gear { display: flex; gap: calc(6 * var(--px, 1px)); background: #14160fd0; border: 1px solid #6c7060; padding: calc(4 * var(--px, 1px)); margin-bottom: calc(4 * var(--px, 1px)); }
+  .avatar { flex: none; width: calc(60 * var(--px, 1px)); height: calc(90 * var(--px, 1px)); }
+  .worn { flex: 1; min-width: 0; }
+  .slot { border: 1px solid #4a4d40; background: #24271f; padding: 0 calc(3 * var(--px, 1px)); margin-bottom: calc(1 * var(--px, 1px)); }
+  .slot[data-slot] { cursor: pointer; }
+  .slot[data-slot]:hover { border-color: #f0ead2; }
+  .slot.held { background: #6b5a35; }
+  #info { white-space: pre-wrap; }
+  #detail { position: absolute; left: 10%; right: 10%; bottom: 1%; text-align: center; font-size: calc(5 * var(--px, 1px)); }
+  .item.gun { background: #565048; }
+  .item.part { background: #3f6660; }
+  .item.relic { background: #7a4a78; }
+  #game > #bunker { --cell: calc(13 * var(--px, 1px)); inset: 0; pointer-events: auto; background: #1a1c17; white-space: normal;
+                    font: calc(6 * var(--px, 1px)) / 1.3 Arial, sans-serif; text-shadow: none; display: flex; flex-direction: column;
+                    gap: calc(3 * var(--px, 1px)); padding: calc(5 * var(--px, 1px)); box-sizing: border-box; }
+  #game > #bunker[hidden] { display: none; }
+  #bunker button { font: inherit; color: inherit; background: #34382d; border: 1px solid #6c7060; padding: calc(1.5 * var(--px, 1px)) calc(4 * var(--px, 1px)); cursor: pointer; }
+  #bunker button:hover:enabled, #bunker button:focus-visible { background: #4a5040; outline: none; border-color: #f0ead2; }
+  #bunker button:disabled { opacity: .45; cursor: default; }
+  #bunker button.on { background: #6b5a35; }
+  #bunker button.go { background: #80682c; }
+  .bar, .row, .foot { display: flex; flex-wrap: wrap; align-items: center; gap: calc(2 * var(--px, 1px)); }
+  .money { flex: 1; text-align: right; padding-right: calc(6 * var(--px, 1px)); }
+  .page { flex: 1; min-height: 0; display: flex; gap: calc(8 * var(--px, 1px)); }
+  .column { min-height: 0; display: flex; flex-direction: column; align-items: flex-start; gap: calc(2 * var(--px, 1px)); }
+  .column .grid { flex: none; margin: 0; }
+  .stash { overflow-y: auto; min-height: 0; flex: 1; scrollbar-width: thin; scrollbar-color: #6c7060 #14160f; }
+  .gear, .list { flex: 1; overflow-y: auto; align-items: stretch; }
+  .shop { flex: 1; min-width: 0; align-items: stretch; }
+  .offers { overflow-y: auto; min-height: 0; display: flex; flex-direction: column; scrollbar-width: thin; scrollbar-color: #6c7060 #14160f; }
+  .offers button { display: flex; justify-content: space-between; text-align: left; }
+  #bunker .item { font-size: calc(4 * var(--px, 1px)); }
+  #bunker .count { font-size: calc(5 * var(--px, 1px)); }
+  .card { background: #24271f; border: 1px solid #4a4d40; padding: calc(3 * var(--px, 1px)); display: flex; flex-direction: column; align-items: flex-start; gap: calc(1.5 * var(--px, 1px)); }
+  .card .row button { padding: 0 calc(2 * var(--px, 1px)); }
+  .card .name { font-weight: bold; }
+  .card.ready { border-color: #c9b04a; }
+  .card.done { opacity: .5; }
+  .note { color: #b4af9a; }
+  .goals { white-space: pre-line; }
+  .line { white-space: pre-wrap; min-height: 1.3em; color: #e0c878; }
   .low { color: #e8785a; }
   #stats { position: fixed; right: 6px; top: 4px; margin: 0; font: 11px monospace; color: #6c7468; }
-  #crash { position: fixed; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem;
+  #crash, #taken { position: fixed; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem;
            background: #1a0f0fee; color: #e8c9c0; font: 14px monospace; white-space: pre-wrap; }
-  #crash[hidden] { display: none; }
+  #crash[hidden], #taken[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -60,19 +100,24 @@ Left click fire   Right click aim
 G or Space grenade
 R reload or clear a jam
 1-6 guns   B fire mode   V ammo type
-T check magazine   X attachments
+T check magazine
 H treat wounds
 E search   F take all   Tab bags
 Esc pause</div>
   <div id="clock"></div>
   <div id="prompt"></div>
-  <div id="bags" hidden><div id="loot"></div><div id="carried"></div><div id="detail"></div></div>
+  <div id="bags" hidden><div id="loot"></div><div id="middle"><div id="gear"></div><div id="info"></div></div><div id="carried"></div><div id="detail"></div></div>
+  <div id="bunker" hidden></div>
   <div id="message" hidden></div>
   <div id="pause" hidden>Paused
 
 Esc or P to carry on</div>
 </div>
+<input id="picker" type="file" accept=".json,application/json" hidden>
 <pre id="stats"></pre>
+<pre id="taken" hidden>Tark Commando is already open in another tab.
+
+Close that one, then reload this page.</pre>
 <pre id="crash" hidden></pre>
 <script type="module" src="main.js"></script>
 </body>
