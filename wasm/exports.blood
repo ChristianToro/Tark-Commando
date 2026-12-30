@@ -51,6 +51,14 @@ pub fn tc_atlas(mut out: [u8]) -> u32 { tc.art.write_atlas(mut out).to_u32() }
 @export("tc_sfx")
 pub fn tc_sfx(id: u32, mut out: [u8]) -> u32 { tc.sfx.write(id, mut out).to_u32() }
 
+/// Writes the names of guns, rounds and kits as JSON. Returns the size needed.
+@export("tc_names")
+pub fn tc_names(mut out: [u8]) -> u32 {
+    let text = tc.view.catalogue()
+    if out.len() >= text.len() { for i in 0..text.len() { out[i] = text.byte(i) } }
+    text.len().to_u32()
+}
+
 /// Keeps the exports alive: a cdylib contains only what its root function reaches.
 @export("tc_root")
 pub fn root(flag: u32) -> u32 {
@@ -63,6 +71,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = tc_hash(h)
         let _ = tc_atlas(mut out)
         let _ = tc_sfx(0, mut out)
+        let _ = tc_names(mut out)
         let _ = tc_close(h)
     }
     0x5443_4d30

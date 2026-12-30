@@ -45,6 +45,16 @@ priv fn layers(id: u32) -> Vec<Layer> {
         9 => [Layer { ms: 60, tone: 30, from: 520, to: 520 }, Layer { at: 60, ms: 110, tone: 30, from: 780, to: 780 }],
         10 => [Layer { ms: 60, noise: 80, soft: 2 }, Layer { ms: 240, noise: 200, soft: 9 }],
         11 => [Layer { ms: 190, noise: 210, soft: 13, tone: 45, from: 130, to: 45 }],
+        12 => [Layer { ms: 35, noise: 130 }, Layer { ms: 210, noise: 270, soft: 6, tone: 50, from: 230, to: 55 }],
+        13 => [Layer { ms: 50, noise: 140 }, Layer { ms: 320, noise: 380, soft: 11, tone: 70, from: 150, to: 38 }],
+        14 => [Layer { ms: 60, noise: 120 }, Layer { ms: 300, noise: 420, soft: 15, tone: 60, from: 120, to: 35 }, Layer { at: 380, ms: 45, noise: 50, soft: 2, tone: 18, from: 700, to: 420 }, Layer { at: 520, ms: 45, noise: 55, soft: 2, tone: 18, from: 900, to: 560 }],
+        15 => [Layer { ms: 90, noise: 110, soft: 6, tone: 18, from: 210, to: 90 }, Layer { at: 20, ms: 35, noise: 22, soft: 2, tone: 10, from: 1500, to: 900 }],
+        16 => [Layer { ms: 30, noise: 45, soft: 2, tone: 30, from: 700, to: 300 }, Layer { at: 45, ms: 50, noise: 30, soft: 3, tone: 22, from: 420, to: 260 }],
+        17 => [Layer { at: 150, ms: 50, noise: 55, soft: 2, tone: 20, from: 700, to: 400 }, Layer { at: 560, ms: 55, noise: 65, soft: 2, tone: 24, from: 1100, to: 650 }],
+        18 => [Layer { at: 90, ms: 50, noise: 45, soft: 3, tone: 22, from: 520, to: 340 }],
+        19 => [Layer { ms: 40, noise: 32, soft: 3, tone: 14, from: 800, to: 520 }, Layer { at: 420, ms: 45, noise: 42, soft: 2, tone: 16, from: 900, to: 600 }],
+        20 => [Layer { ms: 120, noise: 50, soft: 7 }, Layer { at: 110, ms: 35, noise: 34, soft: 2, tone: 14, from: 900, to: 600 }],
+        21 => [Layer { ms: 40, noise: 60, soft: 2 }, Layer { ms: 130, tone: 34, from: 1250, to: 950 }],
         _ => [],
     }
 }

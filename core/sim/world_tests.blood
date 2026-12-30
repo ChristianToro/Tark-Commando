@@ -12,7 +12,7 @@ priv fn room(rows: [str]) -> World {
     w.pickups = level.pickups
     w.strays.clear()
     for s in level.strays {
-        w.strays.push(Stray { x: s.x, y: s.y, face: AHEAD_VEC, go: AHEAD_VEC, timer: 1000 })
+        w.strays.push(Stray { x: s.x, y: s.y, face: AHEAD_VEC, go: AHEAD_VEC, timer: 1000, armour: if s.plated { Armour.plates() } else { Armour {} } })
     }
     w
 }
@@ -55,7 +55,7 @@ test "nothing ever ends up inside a wall" (seed: u64) {
     let r = std.rand.seeded(seed + 100)
     let buttons: u32 = 0
     for t in 0..2500 {
-        if t % 23 == 0 { buttons = r.below(256).to_u32() }
+        if t % 23 == 0 { buttons = r.below(131072).to_u32() }
         w.step(Input { buttons, aim_x: r.range_i32(0, 480 * 256), aim_y: r.range_i32(0, 270 * 256) })
         assert !w.grid.hits_body(w.player.x, w.player.y, BODY_HALF)
     }
@@ -71,14 +71,71 @@ test "a stray in the line of fire dies, one behind a wall does not" {
     assert v.kills == 0 && v.strays[0].hp == STRAY_HP
 }
 
-test "magazines run dry, reload, and never go negative" {
+test "the starting gun handles as it did in the M1 playtest" {
     let w = room(["#####", "#...#", "#...#", "#.P.#", "#####"])
-    hold(mut w, BTN_FIRE, FIRE_EVERY.to_u64() * MAG_SIZE.to_u64())
-    assert w.player.rounds == 0
+    assert w.rig.spread(false) == 10 && w.rig.spread(true) == 28
     hold(mut w, BTN_FIRE, 6)
-    assert w.player.reload > 0
-    hold(mut w, 0, RELOAD_TICKS.to_u64())
-    assert w.player.rounds == MAG_SIZE
+    assert w.rig.heat == 13 - 5 * 2 && w.rig.guns[1].mag.count() == 29
+    hold(mut w, BTN_FIRE, 6 * 30 + 1)
+    assert w.rig.action is .Swap
+    hold(mut w, 0, 100)
+    assert w.rig.action is .Ready && w.rig.guns[1].mag.count() == 29 && w.rig.guns[1].chamber.is_some()
+}
+
+/// Hits needed to drop a stray in plates.
+priv fn shots_to_kill(r: tc.content.Round) -> i32 {
+    let w = room(["#####", "#.A.#", "#...#", "#...#", "#.P.#", "#####"])
+    let n: i32 = 0
+    while w.kills == 0 && n < 60 {
+        w.shoot_stray(0, r.info(), AHEAD_VEC)
+        n += 1
+    }
+    n
+}
+
+test "plates take more shooting, and less with better rounds" {
+    assert shots_to_kill(.NineBall) > 3 && shots_to_kill(.NineAp) < shots_to_kill(.NineBall)
+    assert shots_to_kill(.SevenAp) <= 2
+}
+
+test "a vest softens hits and is only picked up when it helps" {
+    let w = room(["#####", "#...#", "#.v.#", "#.P.#", "#####"])
+    hold(mut w, BTN_UP, 12)
+    assert w.pickups.is_empty() && w.player.armour == Armour.vest()
+    w.shoot_player(AHEAD_VEC)
+    assert w.player.hp > PLAYER_HP - STRAY_ROUND.info().damage && w.player.armour.left < 40
+    let bare = room(["#####", "#...#", "#.P.#", "#####"])
+    for n: i32 in 1..6 {
+        bare.shoot_player(AHEAD_VEC)
+        assert bare.phase is .Dead == (n == 5)
+    }
+}
+
+test "every gun drops a stray, and aiming slows you down" {
+    for slot: u32 in 1..7 {
+        let w = room(["#####", "#.S.#", "#...#", "#...#", "#.P.#", "#####"])
+        hold(mut w, slot << GUN_SHIFT, 50)
+        for _ in 0..4 {
+            hold(mut w, BTN_FIRE | BTN_AIM, 20)
+            hold(mut w, BTN_AIM, 30)
+        }
+        assert w.kills == 1
+    }
+    let w = room(["##########", "#...P....#", "##########"])
+    hold(mut w, BTN_AIM, 40)
+    hold(mut w, BTN_AIM | BTN_SPRINT | BTN_RIGHT, 12)
+    assert w.player.vx > 0 && w.player.vx < WALK * 2 / 3
+}
+
+test "a suppressor lets you shoot without waking the yard" {
+    let rows: [str; 13] = ["#####", "#.S.#", "#...#", "#rrr#", "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", "#.P.#", "#####"]
+    let loud = room(rows)
+    hold(mut loud, BTN_FIRE, 3)
+    assert !(loud.strays[0].mood is .Idle)
+    let quiet = room(rows)
+    quiet.rig.refit(2)
+    hold(mut quiet, BTN_FIRE, 3)
+    assert quiet.strays[0].mood is .Idle
 }
 
 test "sandbags stop distant fire but can be fired over up close" {

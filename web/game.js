@@ -1,8 +1,8 @@
 // Wraps the tc_* exports. Runs unchanged in the browser and in Node, so tests use the real one.
 
 export const INPUT_BYTES = 12;
-const FRAME_VERSION = 2;
-const SOUNDS = 12;
+const FRAME_VERSION = 3;
+const SOUNDS = 22;
 
 export class Game {
   static async load(bytes, seed = 1n) {
@@ -74,6 +74,12 @@ export class Game {
     const [width, height, cell, columns] = new Uint32Array(this.x.memory.buffer, this.outPtr, 4);
     const pixels = new Uint8ClampedArray(this.x.memory.buffer, this.outPtr + 16, size - 16).slice();
     return { width, height, cell, columns, pixels };
+  }
+
+  // The names behind the gun, round and kit numbers in a frame.
+  names() {
+    const size = this.fill((ptr, len) => this.x.tc_names(ptr, len));
+    return JSON.parse(new TextDecoder().decode(new Uint8Array(this.x.memory.buffer, this.outPtr, size)));
   }
 
   // Every sound as mono 22050 Hz samples from -1 to 1, indexed by sound id.

@@ -24,7 +24,7 @@ async function boot() {
   const input = new Input(canvas);
   const renderer = new Renderer(canvas, game.atlas());
   const audio = new Audio(game.sounds());
-  const hud = new Hud(document);
+  const hud = new Hud(document, game.names());
   let last = performance.now();
   let owed = 0;
   let frames = 0;

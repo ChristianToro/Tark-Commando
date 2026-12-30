@@ -14,16 +14,30 @@ test "the bot can fight its way through" (seed: u64) {
     assert w.kills > 0
 }
 
-test "recorded raids cover both endings and explosions" {
+test "fighting through usually works, and not fighting gets you killed" {
     let escaped: u64 = 0
-    let died: u64 = 0
     let blasts: u64 = 0
     for seed: u64 in 1..9 {
         let log = std.bytes.Bytes.new()
         let w = play(seed, true, 20000, mut log)
-        if w.phase is .Out { escaped += 1 } else { died += 1 }
+        if w.phase is .Out { escaped += 1 }
         for d in w.fx.decals { if d.mark is .Scorch { blasts += 1 } }
     }
-    dbg((escaped, died, blasts))
-    assert escaped >= 4 && died >= 1 && blasts >= 3
+    assert escaped >= 4 && blasts >= 3
+    let died: u64 = 0
+    for seed: u64 in 1..9 {
+        let w = tc.sim.World.new(seed)
+        let walker = Bot.new(w.grid, false)
+        while w.phase is .Playing && w.tick < 20000 { w.step(walker.input(w)) }
+        if w.phase is .Dead { died += 1 }
+    }
+    assert died >= 6
+}
+
+test "the bot can finish a raid with any gun" {
+    for gun: u32 in 1..7 {
+        let log = std.bytes.Bytes.new()
+        let w = play_with(gun, 4, true, 20000, mut log)
+        assert !(w.phase is .Playing) && w.kills > 0
+    }
 }

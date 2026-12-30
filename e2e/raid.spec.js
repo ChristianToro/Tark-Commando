@@ -9,7 +9,7 @@ function mashed(seed, ticks) {
   const next = () => { s = (Math.imul(s, 1664525) + 1013904223) >>> 0; return s; };
   let buttons = 0;
   for (let t = 0; t < ticks; t++) {
-    if (t % 11 === 0) buttons = next() >>> 23;
+    if (t % 11 === 0) buttons = next() >>> 15;
     log.writeUInt32LE(buttons, t * INPUT_BYTES);
     log.writeInt32LE(next() | 0, t * INPUT_BYTES + 4);
     log.writeInt32LE((next() >>> 8) % 70000, t * INPUT_BYTES + 8);
@@ -84,14 +84,40 @@ test('keyboard and mouse move, shoot, throw and reload', async ({ page }) => {
   await page.mouse.down();
   await page.waitForTimeout(1500);
   await page.mouse.up();
-  expect(await word(11)).toBeGreaterThan(0);
   expect(await page.evaluate(() => window.tc.audio.played)).toBeGreaterThan(5);
   await page.keyboard.press('KeyR');
   await expect(page.locator('#gun')).toContainText('reloading');
+  await expect(page.locator('#gun')).toContainText('Magazine full');
 
   const grenades = await word(12);
-  await page.mouse.click(box.x + box.width / 2, box.y + 10, { button: 'right' });
+  await page.keyboard.press('KeyG');
   await expect.poll(() => word(12)).toBe(grenades - 1);
+  await expect(page.locator('#crash')).toBeHidden();
+});
+
+test('guns: aim, switch, fire modes, magazine check, attachments and ammo', async ({ page }) => {
+  await open(page);
+  // Back off to the bottom wall first: standing still in sight of strays is fatal.
+  await page.keyboard.down('KeyS');
+  await page.waitForTimeout(700);
+  await page.keyboard.up('KeyS');
+  // Header word 28 is how far the sights are up.
+  await page.mouse.down({ button: 'right' });
+  await expect.poll(() => page.evaluate(() => window.tc.game.frame()[28])).toBe(1024);
+  await page.mouse.up({ button: 'right' });
+  const gun = page.locator('#gun');
+  await page.keyboard.press('Digit4');
+  await expect(gun).toContainText('Carbine');
+  await expect(gun).toContainText('auto');
+  await expect(gun).toContainText('Magazine ?');
+  await page.keyboard.press('KeyB');
+  await expect(gun).toContainText('burst');
+  await page.keyboard.press('KeyT');
+  await expect(gun).toContainText('Magazine full');
+  await page.keyboard.press('KeyX');
+  await expect(gun).toContainText('assault kit');
+  await page.keyboard.press('KeyV');
+  await expect(gun).toContainText('reloading');
   await expect(page.locator('#crash')).toBeHidden();
 });
 
