@@ -1,0 +1,190 @@
+/// Everything the player sees or hears that the rules never read. It has its own random stream, so
+/// changing an effect can't change the outcome of a recorded raid.
+namespace tc.sim
+
+/// Sound cues. The numbers are the ids `tc_sfx` takes.
+@derive(Copy, Eq)
+pub enum Cue { Shot, StrayShot, HitBody, HitWall, Explosion, Reload, Empty, Throw, Hurt, Pickup, Break, Kill }
+
+pub const CUES: u32 = 12
+
+pub fn Cue.id(c: Cue) -> u32 {
+    match c {
+        .Shot => 0, .StrayShot => 1, .HitBody => 2, .HitWall => 3, .Explosion => 4, .Reload => 5,
+        .Empty => 6, .Throw => 7, .Hurt => 8, .Pickup => 9, .Break => 10, .Kill => 11,
+    }
+}
+
+@derive(Copy)
+pub struct CueAt {
+    pub seq: u32
+    pub cue: Cue
+    pub x: i32
+    pub y: i32
+    pub tick: u64
+}
+
+@derive(Copy, Eq)
+pub enum Puff { Fire, Smoke, Spark, Dust, Blood, Splinter, Casing, Flash }
+
+@derive(Copy)
+pub struct Particle {
+    pub x: i32
+    pub y: i32
+    pub vx: i32
+    pub vy: i32
+    pub puff: Puff
+    pub age: i32 = 0
+    pub life: i32
+}
+
+/// Marks left on the ground.
+@derive(Copy, Eq)
+pub enum Mark { Blood, Scorch, Casing, Splinter }
+
+@derive(Copy)
+pub struct Decal {
+    pub x: i32
+    pub y: i32
+    pub mark: Mark
+    pub variant: u32
+}
+
+@derive(Copy)
+pub struct Tracer {
+    pub x0: i32
+    pub y0: i32
+    pub x1: i32
+    pub y1: i32
+    pub life: i32
+}
+
+pub struct Fx {
+    pub rng: std.rand.Rng
+    pub particles: Vec<Particle>
+    pub decals: Vec<Decal>
+    pub decal_at: u64
+    pub tracers: Vec<Tracer>
+    pub cues: Vec<CueAt>
+    pub next_cue: u32
+    pub shake: i32
+    pub kick: tc.math.Vec2
+}
+
+pub const TRACER_LIFE: i32 = 4
+priv const MAX_PARTICLES: u64 = 220
+priv const MAX_DECALS: u64 = 260
+/// Cues stay listed this long, so a slow frame that covers several ticks still hears them.
+priv const CUE_TICKS: u64 = 8
+
+pub fn Fx.new(seed: u64) -> Fx {
+    Fx {
+        rng: std.rand.seeded(seed ^ 0x5eed_f00d)
+        particles: Vec.with_capacity<Particle>(MAX_PARTICLES)
+        decals: Vec.with_capacity<Decal>(MAX_DECALS)
+        decal_at: 0
+        tracers: Vec.with_capacity<Tracer>(16)
+        cues: Vec.with_capacity<CueAt>(64)
+        next_cue: 1
+        shake: 0
+        kick: tc.math.Vec2 { x: 0, y: 0 }
+    }
+}
+
+pub fn Fx.step(mut f: Fx, now: u64) {
+    f.cues.retain { c => c.tick + CUE_TICKS > now }
+    for t in mut f.tracers { t.life -= 1 }
+    f.tracers.retain { t => t.life > 0 }
+    f.shake = std.num.min(f.shake * 86 / 100, 16)
+    f.kick = tc.math.Vec2 { x: f.kick.x * 3 / 4, y: f.kick.y * 3 / 4 }
+    let i: u64 = 0
+    while i < f.particles.len() {
+        let p = f.particles[i]
+        p.age += 1
+        p.x += p.vx
+        p.y += p.vy
+        p.vx = p.vx * 88 / 100
+        p.vy = p.vy * 88 / 100
+        if p.age >= p.life {
+            let _ = f.particles.swap_remove(i) ?? p
+            // Some things stay where they fall.
+            match p.puff {
+                .Casing => f.mark(p.x, p.y, .Casing),
+                .Splinter => f.mark(p.x, p.y, .Splinter),
+                _ => (),
+            }
+        } else {
+            f.particles[i] = p
+            i += 1
+        }
+    }
+}
+
+pub fn Fx.cue(mut f: Fx, cue: Cue, x: i32, y: i32, tick: u64) {
+    f.cues.push(CueAt { seq: f.next_cue, cue, x, y, tick })
+    f.next_cue += 1
+}
+
+pub fn Fx.add(mut f: Fx, puff: Puff, x: i32, y: i32, vx: i32, vy: i32, life: i32) {
+    if f.particles.len() < MAX_PARTICLES { f.particles.push(Particle { x, y, vx, vy, puff, life }) }
+}
+
+/// Leaves a mark, replacing the oldest once the list is full.
+pub fn Fx.mark(mut f: Fx, x: i32, y: i32, mark: Mark) {
+    let d = Decal { x, y, mark, variant: f.rng.below(4).to_u32() }
+    if f.decals.len() < MAX_DECALS {
+        f.decals.push(d)
+    } else {
+        f.decals[f.decal_at] = d
+        f.decal_at = (f.decal_at + 1) % MAX_DECALS
+    }
+}
+
+pub fn Fx.burst(mut f: Fx, puff: Puff, x: i32, y: i32, count: i32, speed: i32, life: i32) {
+    for _ in 0..count {
+        let vx = f.rng.range_i32(-speed, speed + 1)
+        let vy = f.rng.range_i32(-speed, speed + 1)
+        let more = f.rng.range_i32(0, life / 2 + 1)
+        f.add(puff, x, y, vx, vy, life + more)
+    }
+}
+
+pub fn Fx.flash(mut f: Fx, x: i32, y: i32) { f.add(.Flash, x, y, 0, 0, 3) }
+
+pub fn Fx.muzzle(mut f: Fx, x: i32, y: i32, v: tc.math.Vec2, hx: i32, hy: i32) {
+    f.flash(x, y)
+    f.tracers.push(Tracer { x0: x, y0: y, x1: hx, y1: hy, life: TRACER_LIFE })
+    // Casings leave to the right of the gun.
+    let side = f.rng.range_i32(260, 420)
+    f.add(.Casing, x - v.x * 2, y - v.y * 2, tc.math.along(-v.y, side), tc.math.along(v.x, side), 16)
+    f.kick = tc.math.Vec2 { x: f.kick.x - v.x / 2, y: f.kick.y - v.y / 2 }
+    f.shake += 1
+}
+
+pub fn Fx.blood(mut f: Fx, x: i32, y: i32, v: tc.math.Vec2) {
+    for _ in 0..5 {
+        let push = f.rng.range_i32(100, 520)
+        let wide = f.rng.range_i32(-160, 161)
+        f.add(.Blood, x, y, tc.math.along(v.x, push) + wide, tc.math.along(v.y, push) + wide / 2, 12)
+    }
+    f.mark(x + v.x * 3, y + v.y * 3, .Blood)
+}
+
+pub fn Fx.sparks(mut f: Fx, x: i32, y: i32, v: tc.math.Vec2) {
+    // Step back out of the tile, then bounce away from it.
+    f.burst(.Spark, x - v.x, y - v.y, 3, 380, 6)
+    f.add(.Dust, x - v.x, y - v.y, -v.x / 8, -v.y / 8, 14)
+}
+
+pub fn Fx.debris(mut f: Fx, x: i32, y: i32) {
+    f.burst(.Splinter, x, y, 5, 460, 14)
+    f.burst(.Dust, x, y, 3, 160, 22)
+}
+
+pub fn Fx.explosion(mut f: Fx, x: i32, y: i32) {
+    f.burst(.Smoke, x, y, 12, 460, 44)
+    f.burst(.Fire, x, y, 16, 640, 15)
+    f.burst(.Spark, x, y, 12, 1300, 14)
+    f.mark(x, y, .Scorch)
+    f.shake += 13
+}

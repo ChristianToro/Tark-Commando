@@ -1,22 +1,65 @@
-/// The M0 world: one box the player moves, and a crowd of drifting boxes to load the pipeline.
+/// The raid: one player pushing up a map of strays. One call to `step` is 1/60 s.
 namespace tc.sim
 
 pub const VIEW_W: i32 = 480
 pub const VIEW_H: i32 = 270
-pub const CROWD: u64 = 500
 
 pub const BTN_UP: u32 = 1
 pub const BTN_DOWN: u32 = 2
 pub const BTN_LEFT: u32 = 4
 pub const BTN_RIGHT: u32 = 8
 pub const BTN_SPRINT: u32 = 16
+pub const BTN_FIRE: u32 = 32
+pub const BTN_GRENADE: u32 = 64
+pub const BTN_RELOAD: u32 = 128
+pub const BTN_RESTART: u32 = 256
 
 /// Bytes in one recorded input: buttons, aim x, aim y (little-endian 32-bit each).
 pub const INPUT_BYTES: u64 = 12
 
-priv const PLAYER_HALF: i32 = 6
-priv const WALK: i32 = 384
-priv const SPRINT: i32 = 640
+// Feel. Speeds are 1/256 px per tick, times are ticks, distances are 1/256 px.
+priv const PX: i32 = 256
+pub const BODY_HALF: i32 = 5 * PX
+priv const WALK: i32 = 420
+priv const SPRINT: i32 = 680
+priv const ACCEL: i32 = 90
+priv const FRICTION: i32 = 110
+priv const PLAYER_HP: i32 = 100
+priv const HIT_RADIUS: i32 = 7 * PX
+
+priv const FIRE_EVERY: i32 = 6
+pub const MAG_SIZE: i32 = 30
+priv const RELOAD_TICKS: i32 = 80
+priv const SHOT_DAMAGE: i32 = 34
+priv const SHOT_RANGE: i32 = 340 * PX
+priv const SPREAD_BASE: i32 = 10
+priv const SPREAD_MOVING: i32 = 18
+priv const HEAT_PER_SHOT: i32 = 13
+priv const HEAT_MAX: i32 = 95
+priv const HEAT_COOL: i32 = 2
+priv const MUZZLE: i32 = 11 * PX
+
+pub const GRENADES_START: i32 = 5
+pub const GRENADES_MAX: i32 = 8
+priv const THROW_EVERY: i32 = 30
+pub const THROW_RANGE: i32 = 150 * PX
+priv const FUSE_AFTER_LANDING: i32 = 10
+priv const BLAST_RADIUS: i32 = 46 * PX
+priv const BLAST_DAMAGE: i32 = 150
+
+priv const STRAY_HP: i32 = 60
+priv const STRAY_WALK: i32 = 190
+priv const STRAY_RUN: i32 = 330
+priv const STRAY_SIGHT: i32 = 215 * PX
+priv const STRAY_HEARS: i32 = 170 * PX
+priv const STRAY_NEAR: i32 = 105 * PX
+priv const STRAY_ACTIVE: i32 = 380 * PX
+priv const STRAY_DAMAGE: i32 = 22
+priv const BULLET_SPEED: i32 = 1500
+priv const BULLET_LIFE: i32 = 60
+
+/// How long after dying or getting out before a button restarts the raid.
+priv const RESTART_AFTER: i32 = 40
 
 @derive(Copy, Eq)
 pub struct Input {
@@ -25,114 +68,447 @@ pub struct Input {
     pub aim_y: i32 = 0
 }
 
-@derive(Copy, Eq)
-pub struct Body {
+@derive(Copy, Eq, Show)
+pub enum Phase { Playing, Dead, Out }
+
+@derive(Copy)
+pub struct Player {
     pub x: i32
     pub y: i32
-    pub vx: i32
-    pub vy: i32
-    pub kind: u32
+    pub vx: i32 = 0
+    pub vy: i32 = 0
+    pub aim: tc.math.Vec2
+    pub hp: i32 = PLAYER_HP
+    pub hurt: i32 = 0
+    pub walked: i32 = 0
+    pub rounds: i32 = MAG_SIZE
+    pub cooldown: i32 = 0
+    pub reload: i32 = 0
+    pub heat: i32 = 0
+    pub grenades: i32 = GRENADES_START
+    pub throw_wait: i32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Mood { Idle, Advance, Aim, Burst, Flee, Dead }
+
+@derive(Copy)
+pub struct Stray {
+    pub x: i32
+    pub y: i32
+    pub face: tc.math.Vec2
+    pub go: tc.math.Vec2
+    pub hp: i32 = STRAY_HP
+    pub mood: Mood = .Idle
+    pub timer: i32
+    pub shots: i32 = 0
+    pub hurt: i32 = 0
+    pub walked: i32 = 0
+}
+
+/// An enemy round in flight. Slow enough to see and sidestep.
+@derive(Copy)
+pub struct Bullet {
+    pub x: i32
+    pub y: i32
+    pub v: tc.math.Vec2
+    pub travelled: i32 = 0
+    pub life: i32 = BULLET_LIFE
+}
+
+@derive(Copy)
+pub struct Grenade {
+    pub from: tc.math.Vec2
+    pub to: tc.math.Vec2
+    pub age: i32 = 0
+    pub flight: i32
 }
 
 pub struct World {
+    pub seed: u64
     pub tick: u64
     pub rng: std.rand.Rng
-    pub player: Body
-    pub aim_x: i32
-    pub aim_y: i32
-    pub crowd: Vec<Body>
+    pub phase: Phase
+    pub phase_ticks: i32
+    pub kills: i32
+    pub prev_buttons: u32
+    pub cam: tc.math.Vec2
+    pub aim: tc.math.Vec2
+    pub grid: Grid
+    pub player: Player
+    pub strays: Vec<Stray>
+    pub bullets: Vec<Bullet>
+    pub grenades: Vec<Grenade>
+    pub pickups: Vec<Pickup>
+    /// Sparks, smoke, sound cues. Never read by the rules, so it is left out of the hash.
+    pub fx: Fx
 }
-
-priv const MAX_X: i32 = VIEW_W * tc.math.ONE
-priv const MAX_Y: i32 = VIEW_H * tc.math.ONE
 
 pub fn World.new(seed: u64) -> World {
+    let level = Level.parse(tc.content.FREIGHT_YARD)
     let rng = std.rand.seeded(seed)
-    let crowd: Vec<Body> = Vec.with_capacity<Body>(CROWD)
-    for i in 0..CROWD {
-        crowd.push(Body {
-            x: rng.range_i32(0, MAX_X)
-            y: rng.range_i32(0, MAX_Y)
-            vx: rng.range_i32(-200, 200)
-            vy: rng.range_i32(-200, 200)
-            kind: 1 + (i % 4).to_u32()
-        })
+    let strays: Vec<Stray> = Vec.with_capacity<Stray>(level.strays.len())
+    for s in level.strays {
+        let down = tc.math.Vec2 { x: 0, y: tc.math.UNIT }
+        strays.push(Stray { x: s.x, y: s.y, face: down, go: down, timer: rng.range_i32(30, 150) })
     }
-    World {
+    let start = level.player
+    let w = World {
+        seed
         tick: 0
         rng
-        player: Body { x: MAX_X / 2, y: MAX_Y * 3 / 4, vx: 0, vy: 0, kind: 0 }
-        aim_x: 0
-        aim_y: 0
-        crowd
+        phase: .Playing
+        phase_ticks: 0
+        kills: 0
+        prev_buttons: 0
+        cam: tc.math.Vec2 { x: 0, y: 0 }
+        aim: tc.math.Vec2 { x: VIEW_W * PX / 2, y: VIEW_H * PX / 4 }
+        grid: level.grid
+        player: Player { x: start.x, y: start.y, aim: tc.math.Vec2 { x: 0, y: -tc.math.UNIT } }
+        strays
+        bullets: Vec.with_capacity<Bullet>(64)
+        grenades: Vec.with_capacity<Grenade>(8)
+        pickups: level.pickups
+        fx: Fx.new(seed)
+    }
+    w.cam = w.camera_goal()
+    w
+}
+
+/// Starts the same raid again. Sound cues keep counting, so the shell never replays an old one.
+priv fn World.restart(mut w: World) {
+    let cues = w.fx.next_cue
+    let buttons = w.prev_buttons
+    let aim = w.aim
+    w = World.new(w.seed)
+    w.fx.next_cue = cues
+    w.prev_buttons = buttons
+    w.aim = aim
+}
+
+/// The camera sits ahead of the player (up the map) and leans toward the aim.
+priv fn World.camera_goal(w: World) -> tc.math.Vec2 {
+    let lean_x = (w.aim.x - VIEW_W * PX / 2) * 30 / 100
+    let lean_y = (w.aim.y - VIEW_H * PX / 2) * 40 / 100
+    tc.math.Vec2 {
+        x: tc.math.clamp(w.player.x + lean_x - VIEW_W * PX / 2, 0, std.num.max(w.grid.w * TILE - VIEW_W * PX, 0))
+        y: tc.math.clamp(w.player.y + lean_y - VIEW_H * PX * 58 / 100, 0, std.num.max(w.grid.h * TILE - VIEW_H * PX, 0))
     }
 }
 
-priv fn held(input: Input, button: u32) -> bool { input.buttons & button != 0 }
-
-priv fn axis(input: Input, neg: u32, pos: u32) -> i32 {
-    let v: i32 = 0
-    if held(input, neg) { v -= 1 }
-    if held(input, pos) { v += 1 }
-    v
+priv fn World.move_camera(mut w: World) {
+    let goal = w.camera_goal()
+    w.cam.x += (goal.x - w.cam.x) / 9
+    w.cam.y += (goal.y - w.cam.y) / 9
 }
 
-/// Advances exactly one 1/60 s tick.
+/// Slides a body along whatever it touches: each axis moves alone and stops alone.
+priv fn slide(g: Grid, mut x: i32, mut y: i32, dx: i32, dy: i32) -> bool {
+    let clear = true
+    if !g.hits_body(x + dx, y, BODY_HALF) { x += dx } else { clear = false }
+    if !g.hits_body(x, y + dy, BODY_HALF) { y += dy } else { clear = false }
+    clear
+}
+
 pub fn World.step(mut w: World, input: Input) {
-    let dx = axis(input, BTN_LEFT, BTN_RIGHT)
-    let dy = axis(input, BTN_UP, BTN_DOWN)
-    let speed: i32 = if held(input, BTN_SPRINT) { SPRINT } else { WALK }
-    // 181/256 is 1/sqrt(2): diagonal movement is no faster than straight movement.
-    let v: i32 = if dx != 0 && dy != 0 { speed * 181 / 256 } else { speed }
-    let half: i32 = PLAYER_HALF * tc.math.ONE
-    w.player.vx = dx * v
-    w.player.vy = dy * v
-    w.player.x = tc.math.clamp(w.player.x + w.player.vx, half, MAX_X - half)
-    w.player.y = tc.math.clamp(w.player.y + w.player.vy, half, MAX_Y - half)
+    let pressed = input.buttons & (w.prev_buttons ^ 0xffff_ffff)
+    w.prev_buttons = input.buttons
     // The aim comes straight from the host, so bound it before it enters the state.
-    w.aim_x = tc.math.clamp(input.aim_x, 0, MAX_X)
-    w.aim_y = tc.math.clamp(input.aim_y, 0, MAX_Y)
+    w.aim.x = tc.math.clamp(input.aim_x, 0, VIEW_W * PX)
+    w.aim.y = tc.math.clamp(input.aim_y, 0, VIEW_H * PX)
+    w.fx.step(w.tick)
 
-    // One body a tick changes course, so the random stream is part of every replay.
-    let pick = w.rng.below(CROWD)
-    let nvx = w.rng.range_i32(-200, 200)
-    let nvy = w.rng.range_i32(-200, 200)
-    w.crowd[pick].vx = nvx
-    w.crowd[pick].vy = nvy
-
-    for b in mut w.crowd {
-        b.x += b.vx
-        b.y += b.vy
-        if b.x < 0 || b.x > MAX_X {
-            b.vx = -b.vx
-            b.x = tc.math.clamp(b.x, 0, MAX_X)
+    if !(w.phase is .Playing) {
+        w.phase_ticks += 1
+        w.player.hurt = std.num.max(w.player.hurt - 1, 0)
+        if w.phase_ticks > RESTART_AFTER && pressed & (BTN_RESTART | BTN_FIRE) != 0 {
+            w.restart()
+            return
         }
-        if b.y < 0 || b.y > MAX_Y {
-            b.vy = -b.vy
-            b.y = tc.math.clamp(b.y, 0, MAX_Y)
-        }
+    } else {
+        w.step_player(input.buttons, pressed)
     }
+    w.step_strays()
+    w.step_bullets()
+    w.step_grenades()
+    w.move_camera()
     w.tick += 1
 }
 
-priv fn hash_body(h0: u64, b: Body) -> u64 {
-    let h = tc.math.mix_i32(h0, b.x)
-    h = tc.math.mix_i32(h, b.y)
-    h = tc.math.mix_i32(h, b.vx)
-    h = tc.math.mix_i32(h, b.vy)
-    tc.math.mix(h, b.kind.to_u64())
+priv fn World.step_player(mut w: World, buttons: u32, pressed: u32) {
+    let p = w.player
+    let dx: i32 = (if buttons & BTN_RIGHT != 0 { 1 } else { 0 }) - (if buttons & BTN_LEFT != 0 { 1 } else { 0 })
+    let dy: i32 = (if buttons & BTN_DOWN != 0 { 1 } else { 0 }) - (if buttons & BTN_UP != 0 { 1 } else { 0 })
+    let moving = dx != 0 || dy != 0
+    let firing = buttons & BTN_FIRE != 0
+    // Shooting always wins over sprinting: the gun never ignores the trigger.
+    let sprinting = buttons & BTN_SPRINT != 0 && moving && !firing
+    let speed: i32 = if sprinting { SPRINT } else { WALK }
+    // 181/256 is 1/sqrt(2): diagonal movement is no faster than straight movement.
+    let v: i32 = if dx != 0 && dy != 0 { speed * 181 / 256 } else { speed }
+    p.vx = tc.math.approach(p.vx, dx * v, if dx != 0 { ACCEL } else { FRICTION })
+    p.vy = tc.math.approach(p.vy, dy * v, if dy != 0 { ACCEL } else { FRICTION })
+    let _ = slide(w.grid, mut p.x, mut p.y, p.vx, p.vy)
+    if moving { p.walked += if sprinting { 2 } else { 1 } }
+
+    let aim_dx = w.cam.x + w.aim.x - p.x
+    let aim_dy = w.cam.y + w.aim.y - p.y
+    // Aiming at your own feet would spin the gun, so keep the last direction there.
+    if tc.math.length(aim_dx, aim_dy) > 4 * PX { p.aim = tc.math.direction(aim_dx, aim_dy) }
+
+    p.heat = std.num.max(p.heat - HEAT_COOL, 0)
+    p.hurt = std.num.max(p.hurt - 1, 0)
+    p.cooldown = std.num.max(p.cooldown - 1, 0)
+    p.throw_wait = std.num.max(p.throw_wait - 1, 0)
+    if p.reload > 0 {
+        p.reload -= 1
+        if p.reload == 0 { p.rounds = MAG_SIZE }
+    } else if pressed & BTN_RELOAD != 0 && p.rounds < MAG_SIZE {
+        p.reload = RELOAD_TICKS
+        w.fx.cue(.Reload, p.x, p.y, w.tick)
+    }
+
+    let shoot = firing && p.cooldown == 0 && p.reload == 0
+    if shoot && p.rounds == 0 {
+        w.fx.cue(.Empty, p.x, p.y, w.tick)
+        p.reload = RELOAD_TICKS
+        w.fx.cue(.Reload, p.x, p.y, w.tick)
+        shoot = false
+    }
+    let throwing = pressed & BTN_GRENADE != 0 && p.throw_wait == 0 && p.grenades > 0
+    if throwing {
+        p.grenades -= 1
+        p.throw_wait = THROW_EVERY
+    }
+    w.player = p
+    if shoot { w.fire(moving) }
+    if throwing { w.throw_grenade(std.num.min(tc.math.length(aim_dx, aim_dy), THROW_RANGE)) }
+    w.collect()
+    if w.grid.at(w.player.x / TILE, w.player.y / TILE) == T_EXIT { w.end(.Out) }
 }
 
-/// Hashes every field that affects later ticks.
+pub fn World.end(mut w: World, phase: Phase) {
+    if w.phase is .Playing {
+        w.phase = phase
+        w.phase_ticks = 0
+    }
+}
+
+priv fn World.collect(mut w: World) {
+    let i: u64 = 0
+    while i < w.pickups.len() {
+        let k = w.pickups[i]
+        let near = tc.math.length(k.x - w.player.x, k.y - w.player.y) < 13 * PX
+        let wanted = match k.kind {
+            .Grenades => w.player.grenades < GRENADES_MAX,
+            .Medkit => w.player.hp < PLAYER_HP,
+        }
+        if near && wanted {
+            match k.kind {
+                .Grenades => { w.player.grenades = std.num.min(w.player.grenades + 3, GRENADES_MAX) }
+                .Medkit => { w.player.hp = std.num.min(w.player.hp + 60, PLAYER_HP) }
+            }
+            w.fx.cue(.Pickup, k.x, k.y, w.tick)
+            let _ = w.pickups.swap_remove(i) ?? k
+        } else {
+            i += 1
+        }
+    }
+}
+
+/// One player round: instant, stopping at the first body or solid tile.
+priv fn World.fire(mut w: World, moving: bool) {
+    let spread = SPREAD_BASE + w.player.heat + (if moving { SPREAD_MOVING } else { 0 })
+    let v = tc.math.nudge(w.player.aim, w.rng.range_i32(-spread, spread + 1))
+    w.player.rounds -= 1
+    w.player.cooldown = FIRE_EVERY
+    w.player.heat = std.num.min(w.player.heat + HEAT_PER_SHOT, HEAT_MAX)
+    let x = w.player.x
+    let y = w.player.y
+    let wall = w.grid.trace(x, y, v, SHOT_RANGE, .Shot, 0)
+    let reach = wall.dist
+    let target: Option<u64> = .None
+    for i in 0..w.strays.len() {
+        let s = w.strays[i]
+        if s.mood is .Dead { continue }
+        let rx = s.x - x
+        let ry = s.y - y
+        if rx.abs() > SHOT_RANGE || ry.abs() > SHOT_RANGE { continue }
+        let ahead = (rx * v.x + ry * v.y) / tc.math.UNIT
+        let aside = ((rx * v.y - ry * v.x) / tc.math.UNIT).abs()
+        if ahead > 0 && ahead < reach + HIT_RADIUS && aside < HIT_RADIUS && ahead < reach {
+            reach = ahead
+            target = .Some(i)
+        }
+    }
+    let hx = x + tc.math.along(v.x, reach)
+    let hy = y + tc.math.along(v.y, reach)
+    w.fx.cue(.Shot, x, y, w.tick)
+    w.fx.muzzle(x + tc.math.along(v.x, MUZZLE), y + tc.math.along(v.y, MUZZLE), v, hx, hy)
+    if target is .Some(i) {
+        w.fx.blood(hx, hy, v)
+        w.hurt_stray(i, SHOT_DAMAGE, v)
+    } else if wall.hit {
+        w.fx.sparks(hx, hy, v)
+        w.fx.cue(.HitWall, hx, hy, w.tick)
+        w.hit_tile(wall.tx, wall.ty, SHOT_DAMAGE, false)
+    }
+    w.make_noise(x, y, STRAY_HEARS)
+}
+
+priv fn World.hit_tile(mut w: World, tx: i32, ty: i32, amount: i32, explosive: bool) {
+    if w.grid.damage(tx, ty, amount, explosive) {
+        w.fx.debris(tile_center(tx), tile_center(ty))
+        w.fx.cue(.Break, tile_center(tx), tile_center(ty), w.tick)
+    }
+}
+
+priv fn World.throw_grenade(mut w: World, dist: i32) {
+    let p = w.player
+    let to = tc.math.Vec2 {
+        x: tc.math.clamp(p.x + tc.math.along(p.aim.x, dist), TILE, (w.grid.w - 1) * TILE)
+        y: tc.math.clamp(p.y + tc.math.along(p.aim.y, dist), TILE, (w.grid.h - 1) * TILE)
+    }
+    w.grenades.push(Grenade { from: tc.math.Vec2 { x: p.x, y: p.y }, to, flight: 14 + dist / (6 * PX) })
+    w.fx.cue(.Throw, p.x, p.y, w.tick)
+}
+
+/// Grenades fly over everything and go off shortly after landing.
+priv fn World.step_grenades(mut w: World) {
+    let i: u64 = 0
+    while i < w.grenades.len() {
+        w.grenades[i].age += 1
+        let g = w.grenades[i]
+        if g.age >= g.flight + FUSE_AFTER_LANDING {
+            let _ = w.grenades.swap_remove(i) ?? g
+            w.explode(g.to.x, g.to.y)
+        } else {
+            i += 1
+        }
+    }
+}
+
+pub fn World.explode(mut w: World, x: i32, y: i32) {
+    w.fx.explosion(x, y)
+    w.fx.cue(.Explosion, x, y, w.tick)
+    // Bodies first, so cover that this blast breaks still protects from it.
+    for i in 0..w.strays.len() {
+        let s = w.strays[i]
+        if s.mood is .Dead { continue }
+        let hurt = w.blast_at(x, y, s.x, s.y)
+        if hurt > 0 { w.hurt_stray(i, hurt, tc.math.direction(s.x - x, s.y - y)) }
+    }
+    // Your own grenades hurt less, but they do hurt.
+    let own = w.blast_at(x, y, w.player.x, w.player.y) / 2
+    if own > 0 { w.hurt_player(own) }
+    for ty in (y - BLAST_RADIUS) / TILE..=(y + BLAST_RADIUS) / TILE {
+        for tx in (x - BLAST_RADIUS) / TILE..=(x + BLAST_RADIUS) / TILE {
+            if tc.math.length(tile_center(tx) - x, tile_center(ty) - y) < BLAST_RADIUS {
+                w.hit_tile(tx, ty, 250, true)
+            }
+        }
+    }
+    w.make_noise(x, y, STRAY_HEARS * 3 / 2)
+}
+
+priv fn World.blast_at(w: World, x: i32, y: i32, tx: i32, ty: i32) -> i32 {
+    let d = tc.math.length(tx - x, ty - y)
+    // Traced from the body, so a grenade that lands inside a tile still reaches out of it.
+    if d >= BLAST_RADIUS { return 0 }
+    let shield = w.grid.trace(tx, ty, tc.math.direction(x - tx, y - ty), std.num.max(d - TILE, 0), .Sight, 0)
+    if shield.hit { 0 } else { BLAST_DAMAGE - BLAST_DAMAGE * 2 / 3 * (d / PX) / (BLAST_RADIUS / PX) }
+}
+
+pub fn World.hurt_player(mut w: World, amount: i32) {
+    if !(w.phase is .Playing) { return }
+    w.player.hp = std.num.max(w.player.hp - amount, 0)
+    w.player.hurt = 14
+    w.fx.shake += 5
+    w.fx.cue(.Hurt, w.player.x, w.player.y, w.tick)
+    if w.player.hp == 0 {
+        w.fx.blood(w.player.x, w.player.y, w.player.aim)
+        w.end(.Dead)
+    }
+}
+
+priv fn World.step_bullets(mut w: World) {
+    let i: u64 = 0
+    while i < w.bullets.len() {
+        let b = w.bullets[i]
+        let wall = w.grid.trace(b.x, b.y, b.v, BULLET_SPEED, .Shot, b.travelled)
+        let rx = w.player.x - b.x
+        let ry = w.player.y - b.y
+        let near = rx.abs() < 64 * PX && ry.abs() < 64 * PX
+        let ahead: i32 = if near { (rx * b.v.x + ry * b.v.y) / tc.math.UNIT } else { -1 }
+        let aside: i32 = if near { ((rx * b.v.y - ry * b.v.x) / tc.math.UNIT).abs() } else { 0 }
+        let hit = w.phase is .Playing && ahead >= 0 && ahead < wall.dist && aside < HIT_RADIUS
+        b.x += tc.math.along(b.v.x, wall.dist)
+        b.y += tc.math.along(b.v.y, wall.dist)
+        b.travelled += wall.dist
+        b.life -= 1
+        if hit {
+            w.fx.blood(w.player.x, w.player.y, b.v)
+            w.hurt_player(STRAY_DAMAGE)
+        } else if wall.hit {
+            w.fx.sparks(b.x, b.y, b.v)
+            w.hit_tile(wall.tx, wall.ty, STRAY_DAMAGE, false)
+        }
+        if hit || wall.hit || b.life <= 0 {
+            let _ = w.bullets.swap_remove(i) ?? b
+        } else {
+            w.bullets[i] = b
+            i += 1
+        }
+    }
+}
+
+/// Follows a grenade's arc: position on the ground plus height, both in 1/256 px.
+pub fn Grenade.place(g: Grenade) -> (tc.math.Vec2, i32) {
+    let t = std.num.min(g.age, g.flight)
+    let at = tc.math.Vec2 {
+        x: g.from.x + (g.to.x - g.from.x) / g.flight * t
+        y: g.from.y + (g.to.y - g.from.y) / g.flight * t
+    }
+    (at, 4 * 26 * PX * t / g.flight * (g.flight - t) / g.flight)
+}
+
+/// Hashes everything the rules read. Any two builds that agree here agree on the raid.
 pub fn World.hash(w: World) -> u64 {
     let h = tc.math.mix(tc.math.FNV_OFFSET, w.tick)
+    h = tc.math.mix(h, w.seed)
     h = tc.math.mix(h, w.rng.state)
-    h = hash_body(h, w.player)
-    h = tc.math.mix_i32(h, w.aim_x)
-    h = tc.math.mix_i32(h, w.aim_y)
-    for b in w.crowd { h = hash_body(h, b) }
+    h = tc.math.mix(h, match w.phase { .Playing => 0, .Dead => 1, .Out => 2 })
+    h = tc.math.mix_i32(h, w.phase_ticks)
+    h = tc.math.mix_i32(h, w.kills)
+    h = tc.math.mix(h, w.prev_buttons.to_u64())
+    for v in [w.cam, w.aim, w.player.aim] { h = hash_vec(h, v) }
+    let p = w.player
+    for v in [p.x, p.y, p.vx, p.vy, p.hp, p.hurt, p.walked, p.rounds, p.cooldown, p.reload, p.heat, p.grenades, p.throw_wait] {
+        h = tc.math.mix_i32(h, v)
+    }
+    for s in w.strays {
+        h = hash_vec(hash_vec(h, s.face), s.go)
+        for v in [s.x, s.y, s.hp, s.timer, s.shots, s.hurt, s.walked] { h = tc.math.mix_i32(h, v) }
+        h = tc.math.mix(h, match s.mood { .Idle => 0, .Advance => 1, .Aim => 2, .Burst => 3, .Flee => 4, .Dead => 5 })
+    }
+    h = tc.math.mix(h, w.bullets.len())
+    for b in w.bullets {
+        h = hash_vec(h, b.v)
+        for v in [b.x, b.y, b.travelled, b.life] { h = tc.math.mix_i32(h, v) }
+    }
+    h = tc.math.mix(h, w.grenades.len())
+    for g in w.grenades {
+        h = hash_vec(hash_vec(h, g.from), g.to)
+        h = tc.math.mix_i32(tc.math.mix_i32(h, g.age), g.flight)
+    }
+    h = tc.math.mix(h, w.pickups.len())
+    for k in w.pickups { h = tc.math.mix_i32(tc.math.mix_i32(h, k.x), k.y) }
+    for t in w.grid.tiles { h = tc.math.mix(h, t.to_u64()) }
+    for v in w.grid.hp { h = tc.math.mix_i32(h, v) }
     h
 }
+
+priv fn hash_vec(h: u64, v: tc.math.Vec2) -> u64 { tc.math.mix_i32(tc.math.mix_i32(h, v.x), v.y) }
 
 /// Reads one recorded input. The caller guarantees `at + INPUT_BYTES` is inside `log`.
 pub fn Input.read(log: [u8], at: u64) -> Input {
@@ -141,4 +517,11 @@ pub fn Input.read(log: [u8], at: u64) -> Input {
         aim_x: std.bytes.load_u32_le(log, at + 4).to_i32()
         aim_y: std.bytes.load_u32_le(log, at + 8).to_i32()
     }
+}
+
+/// Appends an input to a log that `Input.read` can read back.
+pub fn Input.write(i: Input, mut log: std.bytes.Bytes) {
+    log.push_u32_le(i.buttons)
+    log.push_u32_le(i.aim_x.to_u32())
+    log.push_u32_le(i.aim_y.to_u32())
 }

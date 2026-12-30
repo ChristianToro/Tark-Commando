@@ -1,0 +1,260 @@
+/// First-pass sprites, all generated. People are painted once per compass step, so they stay crisp
+/// at every angle.
+namespace tc.art
+
+pub const PLAYER: i32 = 0
+pub const STRAY: i32 = 128
+pub const PLAYER_FLASH: i32 = 256
+pub const STRAY_FLASH: i32 = 288
+pub const STRAY_DEAD: i32 = 320
+pub const PLAYER_DEAD: i32 = 352
+pub const TILES: i32 = 384
+pub const FX: i32 = 416
+
+// Offsets from TILES.
+pub const GRAVEL: i32 = 0
+pub const CONCRETE: i32 = 4
+pub const RAIL: i32 = 6
+pub const RUBBLE: i32 = 7
+pub const EXIT: i32 = 8
+pub const WALL: i32 = 9
+pub const BOX_RED: i32 = 11
+pub const BOX_BLUE: i32 = 13
+pub const CRATE: i32 = 15
+pub const SANDBAG: i32 = 17
+pub const GATE: i32 = 18
+pub const FENCE: i32 = 19
+pub const SHADE: i32 = 20
+
+// Offsets from FX.
+pub const FIRE: i32 = 0
+pub const SMOKE: i32 = 4
+pub const SPARK: i32 = 8
+pub const DUST: i32 = 9
+pub const BLOOD: i32 = 11
+pub const SPLINTER: i32 = 12
+pub const CASING: i32 = 13
+pub const FLASH: i32 = 14
+pub const SPLAT: i32 = 16
+pub const SCORCH: i32 = 20
+pub const GRENADE: i32 = 22
+pub const SHADOW: i32 = 23
+pub const BULLET: i32 = 24
+pub const BOX_GRENADES: i32 = 25
+pub const BOX_MEDKIT: i32 = 26
+pub const GLINT: i32 = 27
+
+@derive(Copy)
+priv struct Look { coat: u32, vest: u32, head: u32, gun: u32, long: i32 }
+
+priv const CONTRACTOR: Look = Look { coat: 0x6f7550, vest: 0x3f4634, head: 0x8a8c62, gun: 0x777d7c, long: 21 }
+priv const DRIFTER: Look = Look { coat: 0x6b4a36, vest: 0x47352b, head: 0xb08a68, gun: 0x85786a, long: 19 }
+
+priv fn oval(u: i32, v: i32, cu: i32, cv: i32, ru: i32, rv: i32) -> bool {
+    let a = u - cu
+    let b = v - cv
+    a * a * rv * rv + b * b * ru * ru <= ru * ru * rv * rv
+}
+
+/// The colour of a standing person at (u forward, v right), in half pixels.
+priv fn person(l: Look, u: i32, v: i32, stride: i32) -> Option<u32> {
+    if u >= 6 && u <= l.long && v >= 1 && v <= 3 { return .Some(if u > 15 { shade(l.gun, 18) } else { l.gun }) }
+    if oval(u, v, 1, 0, 5, 5) { return .Some(if u > 3 { shade(l.head, -30) } else { l.head }) }
+    if oval(u, v, 8, 4, 5, 3) || oval(u, v, 10, -1, 4, 3) || oval(u, v, 5, -5, 5, 3) { return .Some(shade(l.coat, 10)) }
+    if u >= -9 && u <= -3 && v.abs() <= 6 { return .Some(l.vest) }
+    if oval(u, v, 0, 0, 7, 12) { return .Some(l.coat) }
+    if oval(u, v, stride, 5, 6, 4) || oval(u, v, -stride, -5, 6, 4) { return .Some(0x26241f) }
+    .None
+}
+
+/// Lying face down, arms out.
+priv fn fallen(l: Look, u: i32, v: i32) -> Option<u32> {
+    if oval(u, v, 11, 2, 5, 5) { return .Some(l.head) }
+    if oval(u, v, 8, -9, 7, 3) || oval(u, v, 3, 11, 3, 7) { return .Some(shade(l.coat, 6)) }
+    if oval(u, v, 1, 0, 9, 8) { return .Some(if v.abs() < 5 && u < 5 { l.vest } else { l.coat }) }
+    if oval(u, v, -13, 5, 9, 3) || oval(u, v, -12, -5, 9, 3) { return .Some(0x2e2b26) }
+    .None
+}
+
+@derive(Copy, Eq)
+priv enum Pose { Standing, Lit, Fallen }
+
+priv fn Canvas.figure(mut c: Canvas, cell: i32, d: u32, l: Look, stride: i32, pose: Pose) {
+    let fx = tc.math.cos32(d)
+    let fy = tc.math.sin32(d)
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let dx = x * 2 - CELL + 1
+            let dy = y * 2 - CELL + 1
+            let u = (dx * fx + dy * fy) / tc.math.UNIT
+            let v = (dy * fx - dx * fy) / tc.math.UNIT
+            let found = if pose is .Fallen { fallen(l, u, v) } else { person(l, u, v, stride) }
+            if found is .Some(rgb) {
+                // Light comes from the top left.
+                let lit = shade(rgb, -(dx + dy) * 3 / 2 + grain(d.to_i32(), x, y, 9) - 4)
+                c.set(cell, x, y, if pose is .Lit { 0xf4e6d0 } else { lit }, 255)
+            }
+        }
+    }
+    c.outline(cell, 0x14130f)
+}
+
+priv fn speckle(rgb: u32, seed: i32, x: i32, y: i32, amount: i32) -> u32 {
+    shade(rgb, grain(seed, x, y, amount * 2 + 1) - amount)
+}
+
+/// The colour of ground or block tile `t` at (x, y), 0..16.
+priv fn tile_pixel(t: i32, x: i32, y: i32) -> (u32, u32) {
+    let edge = x == 0 || y == 0 || x == 15 || y == 15
+    if t < CONCRETE {
+        let stone = grain(t + 40, x, y, 40)
+        return (if stone == 0 { 0x5d5a4e } else if stone < 3 { 0x34342d } else { speckle(0x424138, t, x, y, 5) }, 255)
+    }
+    if t < RAIL {
+        let seam = x == 15 || y == 15
+        let crack = t == CONCRETE + 1 && (x - y / 2 - 3).abs() < 1 && y > 3
+        return (if seam || crack { 0x4c4d49 } else { speckle(0x5e5f59, t, x, y, 4) }, 255)
+    }
+    if t == RAIL {
+        if y >= 7 && y <= 8 { return (if y == 7 { 0x8d8a80 } else { 0x55524b }, 255) }
+        return (if x % 8 >= 2 && x % 8 <= 5 { speckle(0x4a3829, t, x, y, 6) } else { speckle(0x3a3932, t, x, y, 6) }, 255)
+    }
+    if t == RUBBLE {
+        let n = grain(t, x / 2, y / 2, 9)
+        return (if n < 2 { 0x6e6350 } else if n < 4 { 0x2f2c26 } else { speckle(0x474237, t, x, y, 8) }, 255)
+    }
+    if t == EXIT {
+        return (if (x + y) % 8 < 3 { 0xa8913f } else { speckle(0x4f5348, t, x, y, 4) }, 255)
+    }
+    if t == WALL { return (if edge { 0x6a6c68 } else { speckle(0x7b7d77, t, x, y, 5) }, 255) }
+    if t == WALL + 1 {
+        return (if y < 3 { 0x8b8d86 } else if y > 13 { 0x2c2d2b } else { speckle(0x4e504c, t, x, y, 6) }, 255)
+    }
+    if t == BOX_RED || t == BOX_BLUE {
+        let base: u32 = if t == BOX_RED { 0x7d3f30 } else { 0x37566b }
+        return (speckle(if x % 4 == 0 { shade(base, -18) } else { base }, t, x, y, 4), 255)
+    }
+    if t == BOX_RED + 1 || t == BOX_BLUE + 1 {
+        let base: u32 = if t == BOX_RED + 1 { 0x5a2c22 } else { 0x263e4e }
+        let rust = grain(t + 9, x / 2, y / 3, 11) == 0
+        return (if y < 2 { shade(base, 45) } else if y > 13 { 0x1a1817 } else if rust { 0x6b452c } else if x % 4 < 2 { shade(base, -14) } else { base }, 255)
+    }
+    if t == CRATE || t == CRATE + 1 {
+        if t == CRATE + 1 && (x * 3 + y * 5) % 17 < 3 { return (0x2a2119, 255) }
+        let brace = x < 2 || y < 2 || x > 13 || y > 13 || (x - y).abs() < 2
+        return (speckle(if brace { 0x91704a } else if y % 4 == 0 { 0x5c452d } else { 0x775b3b }, t, x, y, 5), 255)
+    }
+    if t == SANDBAG {
+        let row = y / 5
+        let gap = y % 5 == 4 || (x + row * 4) % 8 == 7
+        return (if gap { 0x4a4231 } else { speckle(shade(0x97875f, 8 - y % 5 * 7), t, x, y, 5) }, 255)
+    }
+    if t == GATE {
+        if y > 5 && y < 10 { return (if (x + y) % 8 < 4 { 0xb59a35 } else { 0x232320 }, 255) }
+        return (if x % 5 == 0 { 0x3b3f42 } else { speckle(0x5a6064, t, x, y, 4) }, 255)
+    }
+    if t == FENCE {
+        if x == 7 || x == 8 { return (0x878b86, 255) }
+        return (0x9aa09a, if (x + y) % 5 == 0 || (x - y + 16) % 5 == 0 { 170 } else { 0 })
+    }
+    // SHADE: what a tall tile throws on the ground below it.
+    (0x000000, if t == SHADE { std.num.max(120 - y * 13, 0).to_u32() } else { 0 })
+}
+
+/// A soft round blob: colour fades from `core` to `rim`.
+priv fn Canvas.blob(mut c: Canvas, cell: i32, r: i32, core: u32, rim: u32, alpha: i32, rough: i32) {
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let dx = x * 2 - CELL + 1
+            let dy = y * 2 - CELL + 1
+            let d = tc.math.length(dx, dy) + grain(cell, x / 2, y / 2, rough + 1) - rough / 2
+            if d <= r * 2 { c.set(cell, x, y, if d < r { core } else { rim }, std.num.max(alpha - alpha * d / (r * 5), 0).to_u32()) }
+        }
+    }
+}
+
+priv fn Canvas.rect(mut c: Canvas, cell: i32, x: i32, y: i32, w: i32, h: i32, rgb: u32) {
+    for j in y..y + h { for i in x..x + w { c.set(cell, i, j, rgb, 255) } }
+}
+
+priv fn Canvas.effects(mut c: Canvas) {
+    for i: i32 in 0..4 {
+        c.blob(FX + FIRE + i, 9 - i, if i < 2 { 0xfff0b8 } else { 0xf0a040 }, if i < 2 { 0xf5a742 } else { 0xa8401c }, 255, 6)
+        c.blob(FX + SMOKE + i, 7 + i, 0x55524c, 0x3a3834, 190 - i * 35, 6)
+        c.blob(FX + SPLAT + i, 4 + i % 3, 0x5a1512, 0x43100e, 220, 9)
+    }
+    c.blob(FX + SPARK, 1, 0xfff3c4, 0xffc45a, 255, 0)
+    c.blob(FX + DUST, 4, 0x8c8672, 0x6f6a5a, 150, 4)
+    c.blob(FX + DUST + 1, 6, 0x8c8672, 0x6f6a5a, 90, 4)
+    c.blob(FX + BLOOD, 2, 0x8a1c17, 0x5a1512, 255, 1)
+    c.rect(FX + SPLINTER, 10, 11, 4, 2, 0x8a6a45)
+    c.rect(FX + CASING, 11, 11, 2, 1, 0xd2a94a)
+    c.blob(FX + SCORCH, 11, 0x17150f, 0x211e17, 210, 9)
+    c.blob(FX + SCORCH + 1, 10, 0x17150f, 0x211e17, 210, 9)
+    c.blob(FX + GRENADE, 3, 0x4d5a36, 0x353f26, 255, 0)
+    c.outline(FX + GRENADE, 0x14130f)
+    c.blob(FX + SHADOW, 7, 0x000000, 0x000000, 110, 0)
+    c.blob(FX + BULLET, 2, 0xfff6d0, 0xff8a3a, 255, 0)
+    c.rect(FX + BOX_GRENADES, 6, 8, 12, 8, 0x4a5a38)
+    c.rect(FX + BOX_GRENADES, 6, 11, 12, 2, 0xc9a640)
+    c.outline(FX + BOX_GRENADES, 0x14130f)
+    c.rect(FX + BOX_MEDKIT, 6, 7, 12, 10, 0xcfcabb)
+    c.rect(FX + BOX_MEDKIT, 11, 9, 2, 6, 0xa32a22)
+    c.rect(FX + BOX_MEDKIT, 9, 11, 6, 2, 0xa32a22)
+    c.outline(FX + BOX_MEDKIT, 0x14130f)
+    c.rect(FX + GLINT, 9, 11, 6, 2, 0xffe08a)
+    c.rect(FX + GLINT, 11, 9, 2, 6, 0xffe08a)
+    c.rect(FX + GLINT, 11, 11, 2, 2, 0xffffff)
+    // Muzzle flashes: a hot core with uneven spikes.
+    for i: i32 in 0..2 {
+        let cell = FX + FLASH + i
+        for y in 0..CELL {
+            for x in 0..CELL {
+                let dx = (x * 2 - CELL + 1).abs()
+                let dy = (y * 2 - CELL + 1).abs()
+                let spike = if i == 0 { dx * dy < 14 && dx + dy < 17 } else { (dx - dy).abs() < 4 && dx + dy < 16 }
+                if dx + dy < 9 { c.set(cell, x, y, 0xfffbe0, 255) } else if spike { c.set(cell, x, y, 0xffc861, 235) }
+            }
+        }
+    }
+}
+
+/// Paints every sprite. The same bytes on every build.
+pub fn atlas() -> Canvas {
+    let c = Canvas.new()
+    let strides: [i32; 4] = [0, 6, 0, -6]
+    for d: u32 in 0..tc.math.DIRS {
+        let col = d.to_i32()
+        for f: i32 in 0..4 {
+            c.figure(PLAYER + f * COLS + col, d, CONTRACTOR, strides[f.to_u64()], .Standing)
+            c.figure(STRAY + f * COLS + col, d, DRIFTER, strides[f.to_u64()], .Standing)
+        }
+        c.figure(PLAYER_FLASH + col, d, CONTRACTOR, 0, .Lit)
+        c.figure(STRAY_FLASH + col, d, DRIFTER, 0, .Lit)
+        c.figure(STRAY_DEAD + col, d, DRIFTER, 0, .Fallen)
+        c.figure(PLAYER_DEAD + col, d, CONTRACTOR, 0, .Fallen)
+    }
+    for t: i32 in 0..SHADE + 1 {
+        for y in 0..tc.sim.TILE_PX {
+            for x in 0..tc.sim.TILE_PX {
+                let p = tile_pixel(t, x, y)
+                c.set(TILES + t, x + 4, y + 4, p.0, p.1)
+            }
+        }
+    }
+    c.effects()
+    c
+}
+
+/// Writes width, height, cell size and columns, then RGBA pixels. Returns the size needed.
+pub fn write_atlas(mut out: [u8]) -> u64 {
+    let need = 16 + (CELL * COLS * CELL * ROWS * 4).to_u64()
+    if out.len() < need { return need }
+    let c = atlas()
+    std.bytes.store_u32_le_slice(mut out, 0, (CELL * COLS).to_u32())
+    std.bytes.store_u32_le_slice(mut out, 4, (CELL * ROWS).to_u32())
+    std.bytes.store_u32_le_slice(mut out, 8, CELL.to_u32())
+    std.bytes.store_u32_le_slice(mut out, 12, COLS.to_u32())
+    for i in 0..c.px.len() { out[16 + i] = c.px[i] }
+    need
+}

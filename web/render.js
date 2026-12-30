@@ -1,16 +1,23 @@
 // Draws a packed frame on the 480x270 canvas. The layout is documented in core/view/frame.blood.
-const HEADER = 4;
-const STRIDE = 4;
+export const HEADER = 16;
+export const SPRITE = 4;
+export const LINE = 5;
+export const H = {
+  SPRITES: 1, LINES: 2, CUES: 3, CAM_X: 4, CAM_Y: 5, AIM_X: 6, AIM_Y: 7, PHASE: 8, PHASE_TICKS: 9,
+  HP: 10, MAGAZINE: 11, GRENADES: 12, KILLS: 13, HURT: 14, SPREAD: 15,
+};
 const ONE = 256;
-const CELL = 16;
-// Placeholder sprites until core/art exists: [colour, size] for each kind.
-const KINDS = [['#d8c37a', 12], ['#4f5b4a', 8], ['#6b5b45', 8], ['#46525c', 6], ['#5e4444', 6]];
 
 export class Renderer {
-  constructor(canvas) {
+  constructor(canvas, atlas) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d', { alpha: false });
-    this.atlas = makeAtlas();
+    this.cell = atlas.cell;
+    this.columns = atlas.columns;
+    this.atlas = document.createElement('canvas');
+    this.atlas.width = atlas.width;
+    this.atlas.height = atlas.height;
+    this.atlas.getContext('2d').putImageData(new ImageData(atlas.pixels, atlas.width, atlas.height), 0, 0);
     this.fit();
     addEventListener('resize', () => this.fit());
   }
@@ -20,35 +27,61 @@ export class Renderer {
     const dpr = devicePixelRatio || 1;
     const { width, height } = this.canvas;
     const scale = Math.max(1, Math.floor(Math.min(innerWidth * dpr / width, innerHeight * dpr / height)));
-    this.canvas.style.width = `${width * scale / dpr}px`;
-    this.canvas.style.height = `${height * scale / dpr}px`;
+    const root = document.documentElement.style;
+    root.setProperty('--width', `${width * scale / dpr}px`);
+    root.setProperty('--height', `${height * scale / dpr}px`);
+    root.setProperty('--px', `${scale / dpr}px`);
   }
 
   draw(words) {
-    const { ctx, atlas } = this;
-    ctx.fillStyle = '#1b1f1c';
+    const { ctx, atlas, cell, columns } = this;
+    const half = cell / 2;
+    const camX = Math.round(words[H.CAM_X] / ONE);
+    const camY = Math.round(words[H.CAM_Y] / ONE);
+    ctx.fillStyle = '#14160f';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
-    const end = HEADER + words[1] * STRIDE;
-    for (let i = HEADER; i < end; i += STRIDE) {
-      ctx.drawImage(atlas, words[i] * CELL, 0, CELL, CELL,
-        Math.round(words[i + 1] / ONE) - CELL / 2, Math.round(words[i + 2] / ONE) - CELL / 2, CELL, CELL);
-    }
-    const x = Math.round(words[2] / ONE);
-    const y = Math.round(words[3] / ONE);
-    ctx.fillStyle = '#e8e2cf';
-    ctx.fillRect(x - 4, y, 9, 1);
-    ctx.fillRect(x, y - 4, 1, 9);
-  }
-}
 
-function makeAtlas() {
-  const atlas = document.createElement('canvas');
-  atlas.width = CELL * KINDS.length;
-  atlas.height = CELL;
-  const ctx = atlas.getContext('2d');
-  KINDS.forEach(([colour, size], kind) => {
-    ctx.fillStyle = colour;
-    ctx.fillRect(kind * CELL + (CELL - size) / 2, (CELL - size) / 2, size, size);
-  });
-  return atlas;
+    let i = HEADER;
+    let alpha = 255;
+    for (const end = i + words[H.SPRITES] * SPRITE; i < end; i += SPRITE) {
+      const id = words[i];
+      if (words[i + 3] !== alpha) {
+        alpha = words[i + 3];
+        ctx.globalAlpha = alpha / 255;
+      }
+      ctx.drawImage(atlas, (id % columns) * cell, Math.floor(id / columns) * cell, cell, cell,
+        Math.round(words[i + 1] / ONE) - camX - half, Math.round(words[i + 2] / ONE) - camY - half, cell, cell);
+    }
+
+    ctx.strokeStyle = '#ffe9a8';
+    ctx.lineWidth = 1;
+    for (const end = i + words[H.LINES] * LINE; i < end; i += LINE) {
+      ctx.globalAlpha = words[i + 4] / 255;
+      ctx.beginPath();
+      ctx.moveTo(words[i] / ONE - camX, words[i + 1] / ONE - camY);
+      ctx.lineTo(words[i + 2] / ONE - camX, words[i + 3] / ONE - camY);
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+
+    if (words[H.HURT] > 0) {
+      ctx.fillStyle = `rgba(150, 20, 12, ${words[H.HURT] / 45})`;
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    }
+    if (words[H.PHASE] === 0) this.crosshair(words);
+  }
+
+  // The gap shows how far shots may stray.
+  crosshair(words) {
+    const { ctx } = this;
+    const x = Math.round(words[H.AIM_X] / ONE);
+    const y = Math.round(words[H.AIM_Y] / ONE);
+    const gap = words[H.SPREAD];
+    for (const [colour, grow] of [['#10100c', 1], ['#f0ead2', 0]]) {
+      ctx.fillStyle = colour;
+      for (const [dx, dy, w, h] of [[-gap - 4, 0, 4, 1], [gap + 1, 0, 4, 1], [0, -gap - 4, 1, 4], [0, gap + 1, 1, 4], [0, 0, 1, 1]]) {
+        ctx.fillRect(x + dx - grow, y + dy - grow, w + grow * 2, h + grow * 2);
+      }
+    }
+  }
 }
