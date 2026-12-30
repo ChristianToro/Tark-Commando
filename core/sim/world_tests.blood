@@ -1,0 +1,226 @@
+namespace tc.sim
+
+/// A small walled room with the player in the middle and nobody else.
+priv fn room(rows: [str]) -> World {
+    let w = World.new(5)
+    let text = ""
+    for r in rows { text.push("$r\n") }
+    let level = Level.parse(text)
+    w.grid = level.grid
+    w.player.x = level.player.x
+    w.player.y = level.player.y
+    w.pickups = level.pickups
+    w.strays.clear()
+    for s in level.strays {
+        w.strays.push(Stray { x: s.x, y: s.y, face: AHEAD_VEC, go: AHEAD_VEC, timer: 1000, armour: if s.plated { Armour.plates() } else { Armour {} } })
+    }
+    w
+}
+
+priv const AHEAD_VEC: tc.math.Vec2 = tc.math.Vec2 { x: 0, y: -1024 }
+
+/// Holds buttons while aiming straight up the map.
+priv fn hold(mut w: World, buttons: u32, ticks: u64) {
+    for _ in 0..ticks { w.step(Input { buttons, aim_x: w.player.x - w.cam.x, aim_y: 0 }) }
+}
+
+test "same seed and inputs give the same hash" (seed: u64) {
+    let a = World.new(seed)
+    let b = World.new(seed)
+    hold(mut a, BTN_UP | BTN_FIRE, 300)
+    hold(mut b, BTN_UP | BTN_FIRE, 300)
+    assert a.hash() == b.hash()
+    hold(mut b, 0, 1)
+    assert a.hash() != b.hash()
+}
+
+test "movement: speeds, diagonals and walls" {
+    let w = room(["##########", "#........#", "#........#", "#...P....#", "#........#", "##########"])
+    let y = w.player.y
+    hold(mut w, BTN_RIGHT, 12)
+    assert w.player.vx == WALK && w.player.y == y
+    hold(mut w, BTN_RIGHT, 200)
+    assert w.player.x > 8 * TILE && w.player.x <= 9 * TILE - BODY_HALF
+    hold(mut w, BTN_LEFT | BTN_UP, 8)
+    assert tc.math.length(w.player.vx, w.player.vy) <= WALK + 2
+    // Sprinting is faster, and firing cancels it.
+    hold(mut w, BTN_LEFT | BTN_SPRINT, 10)
+    assert w.player.vx == -SPRINT
+    hold(mut w, BTN_LEFT | BTN_SPRINT | BTN_FIRE, 10)
+    assert w.player.vx >= -WALK
+}
+
+test "nothing ever ends up inside a wall" (seed: u64) {
+    let w = World.new(seed)
+    let r = std.rand.seeded(seed + 100)
+    let buttons: u32 = 0
+    for t in 0..2500 {
+        if t % 23 == 0 { buttons = r.below(131072).to_u32() }
+        w.step(Input { buttons, aim_x: r.range_i32(0, 480 * 256), aim_y: r.range_i32(0, 270 * 256) })
+        assert !w.grid.hits_body(w.player.x, w.player.y, BODY_HALF)
+    }
+    for s in w.strays { assert !w.grid.hits_body(s.x, s.y, BODY_HALF) }
+}
+
+test "a stray in the line of fire dies, one behind a wall does not" {
+    let w = room(["#####", "#.S.#", "#...#", "#...#", "#.P.#", "#####"])
+    hold(mut w, BTN_FIRE, 40)
+    assert w.kills == 1 && w.strays[0].mood is .Dead
+    let v = room(["#####", "#.S.#", "#...#", "#.r.#", "#.P.#", "#####"])
+    hold(mut v, BTN_FIRE, 20)
+    assert v.kills == 0 && v.strays[0].hp == STRAY_HP
+}
+
+test "the starting gun handles as it did in the M1 playtest" {
+    let w = room(["#####", "#...#", "#...#", "#.P.#", "#####"])
+    assert w.rig.spread(false) == 10 && w.rig.spread(true) == 28
+    hold(mut w, BTN_FIRE, 6)
+    assert w.rig.heat == 13 - 5 * 2 && w.rig.guns[1].mag.count() == 29
+    hold(mut w, BTN_FIRE, 6 * 30 + 1)
+    assert w.rig.action is .Swap
+    hold(mut w, 0, 100)
+    assert w.rig.action is .Ready && w.rig.guns[1].mag.count() == 29 && w.rig.guns[1].chamber.is_some()
+}
+
+/// Hits needed to drop a stray in plates.
+priv fn shots_to_kill(r: tc.content.Round) -> i32 {
+    let w = room(["#####", "#.A.#", "#...#", "#...#", "#.P.#", "#####"])
+    let n: i32 = 0
+    while w.kills == 0 && n < 60 {
+        w.shoot_stray(0, r.info(), AHEAD_VEC)
+        n += 1
+    }
+    n
+}
+
+test "plates take more shooting, and less with better rounds" {
+    assert shots_to_kill(.NineBall) > 3 && shots_to_kill(.NineAp) < shots_to_kill(.NineBall)
+    assert shots_to_kill(.SevenAp) <= 2
+}
+
+test "a vest softens hits and is only picked up when it helps" {
+    let w = room(["#####", "#...#", "#.v.#", "#.P.#", "#####"])
+    hold(mut w, BTN_UP, 12)
+    assert w.pickups.is_empty() && w.player.armour == Armour.vest()
+    w.shoot_player(AHEAD_VEC)
+    assert w.player.hp > PLAYER_HP - STRAY_ROUND.info().damage && w.player.armour.left < 40
+    let bare = room(["#####", "#...#", "#.P.#", "#####"])
+    for n: i32 in 1..6 {
+        bare.shoot_player(AHEAD_VEC)
+        assert bare.phase is .Dead == (n == 5)
+    }
+}
+
+test "every gun drops a stray, and aiming slows you down" {
+    for slot: u32 in 1..7 {
+        let w = room(["#####", "#.S.#", "#...#", "#...#", "#.P.#", "#####"])
+        hold(mut w, slot << GUN_SHIFT, 50)
+        for _ in 0..4 {
+            hold(mut w, BTN_FIRE | BTN_AIM, 20)
+            hold(mut w, BTN_AIM, 30)
+        }
+        assert w.kills == 1
+    }
+    let w = room(["##########", "#...P....#", "##########"])
+    hold(mut w, BTN_AIM, 40)
+    hold(mut w, BTN_AIM | BTN_SPRINT | BTN_RIGHT, 12)
+    assert w.player.vx > 0 && w.player.vx < WALK * 2 / 3
+}
+
+test "a suppressor lets you shoot without waking the yard" {
+    let rows: [str; 13] = ["#####", "#.S.#", "#...#", "#rrr#", "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", "#...#", "#.P.#", "#####"]
+    let loud = room(rows)
+    hold(mut loud, BTN_FIRE, 3)
+    assert !(loud.strays[0].mood is .Idle)
+    let quiet = room(rows)
+    quiet.rig.refit(2)
+    hold(mut quiet, BTN_FIRE, 3)
+    assert quiet.strays[0].mood is .Idle
+}
+
+test "sandbags stop distant fire but can be fired over up close" {
+    let up = AHEAD_VEC
+    let w = room(["#####", "#...#", "#...#", "#...#", "#.s.#", "#.P.#", "#####"])
+    assert !w.grid.trace(w.player.x, w.player.y, up, 60 * PX, .Shot, 0).hit
+    assert w.grid.trace(w.player.x, w.player.y, up, 60 * PX, .Shot, 40 * PX).hit
+    assert w.grid.hits_body(w.player.x, w.player.y - TILE, BODY_HALF)
+}
+
+test "crates break under fire, gates only to explosives" {
+    let w = room(["#####", "#...#", "#.x.#", "#...#", "#.P.#", "#####"])
+    assert w.grid.at(2, 2) == T_CRATE
+    hold(mut w, BTN_FIRE, 60)
+    assert w.grid.at(2, 2) == T_RUBBLE
+    let g = room(["#####", "#...#", "#GGG#", "#...#", "#...#", "#...#", "#...#", "#.P.#", "#####"])
+    hold(mut g, BTN_FIRE, 120)
+    assert g.grid.at(2, 2) == T_GATE
+    // Aim right at the gate, five tiles up.
+    let aim = Input { buttons: BTN_GRENADE, aim_x: g.player.x - g.cam.x, aim_y: g.player.y - 5 * TILE - g.cam.y }
+    g.step(aim)
+    hold(mut g, 0, 80)
+    assert g.grid.at(2, 2) == T_RUBBLE
+    assert g.player.grenades == GRENADES_START - 1 && g.player.hp == PLAYER_HP
+}
+
+test "walls shield bodies from a blast" {
+    let w = room(["#######", "#.S#S.#", "#..#..#", "#..#..#", "#P.#..#", "#######"])
+    w.explode(tile_center(2), tile_center(2))
+    assert w.strays[0].mood is .Dead
+    assert w.strays[1].hp == STRAY_HP
+}
+
+test "strays warn before they fire, and standing still gets you killed" {
+    let w = room(["#######", "#..S..#", "#.....#", "#.....#", "#.....#", "#.....#", "#..P..#", "#######"])
+    let first_shot: u64 = 0
+    let aimed: u64 = 0
+    for t in 0..3000 {
+        hold(mut w, 0, 1)
+        if w.strays[0].mood is .Aim && first_shot == 0 { aimed += 1 }
+        if w.bullets.len() > 0 && first_shot == 0 { first_shot = t }
+    }
+    assert first_shot > 40 && aimed >= 25
+    assert w.phase is .Dead && w.player.hp == 0 && w.player.hurt == 0
+}
+
+test "death and escape both restart on a fresh press, not a held button" {
+    let w = room(["#####", "#EEE#", "#...#", "#.P.#", "#####"])
+    hold(mut w, BTN_UP | BTN_FIRE, 120)
+    assert w.phase is .Out
+    let cues = w.fx.next_cue
+    hold(mut w, 0, 1)
+    hold(mut w, BTN_RESTART, 1)
+    assert w.phase is .Playing && w.tick == 0 && w.fx.next_cue >= cues
+    assert w.strays.len() == World.new(5).strays.len()
+}
+
+test "pickups are only taken when useful" {
+    let w = room(["#####", "#...#", "#.m.#", "#.P.#", "#####"])
+    hold(mut w, BTN_UP, 12)
+    assert w.pickups.len() == 1
+    w.player.hp = 30
+    hold(mut w, 0, 1)
+    assert w.pickups.is_empty() && w.player.hp == 90
+}
+
+test "hostile aim values are clamped" {
+    let w = World.new(1)
+    w.step(Input { aim_x: std.i32.MIN, aim_y: std.i32.MAX })
+    assert w.aim.x == 0 && w.aim.y == VIEW_H * PX
+}
+
+test "effects never change the outcome" {
+    let a = World.new(9)
+    let b = World.new(9)
+    b.fx.rng = std.rand.seeded(12345)
+    hold(mut a, BTN_UP | BTN_FIRE, 400)
+    hold(mut b, BTN_UP | BTN_FIRE, 400)
+    assert a.hash() == b.hash()
+}
+
+test "input survives its byte encoding" {
+    let log = std.bytes.Bytes.new()
+    let i = Input { buttons: BTN_DOWN, aim_x: -5, aim_y: 99 }
+    i.write(mut log)
+    assert log.len() == INPUT_BYTES
+    assert Input.read(log.view_of(), 0) == i
+}

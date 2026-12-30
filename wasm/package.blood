@@ -1,0 +1,9 @@
+/// The WebAssembly boundary: `tc_*` exports only. No game rules live here.
+Package {
+    name: "tc_wasm"
+    entry: "tc.wasm.root"
+    deps: [Dep { name: "tc_core", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["tc_*"] }
+}

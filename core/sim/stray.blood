@@ -1,0 +1,162 @@
+/// Strays: untrained, badly armed, and quick to panic. They stop and visibly aim before firing,
+/// which is the player's cue to move.
+namespace tc.sim
+
+/// Wakes idle strays that hear something.
+pub fn World.make_noise(mut w: World, x: i32, y: i32, radius: i32) {
+    for i in 0..w.strays.len() {
+        if !(w.strays[i].mood is .Idle) { continue }
+        if tc.math.length(w.strays[i].x - x, w.strays[i].y - y) < radius {
+            w.strays[i].mood = .Advance
+            w.strays[i].timer = w.rng.range_i32(25, 70)
+        }
+    }
+}
+
+pub fn World.hurt_stray(mut w: World, i: u64, amount: i32, push: tc.math.Vec2) {
+    let s = w.strays[i]
+    s.hp -= amount
+    s.hurt = 5
+    let _ = slide(w.grid, mut s.x, mut s.y, push.x * 3 / 4, push.y * 3 / 4)
+    if s.hp <= 0 {
+        s.hp = 0
+        s.mood = .Dead
+        s.face = tc.math.Vec2 { x: -push.x, y: -push.y }
+        w.kills += 1
+        w.fx.cue(.Kill, s.x, s.y, w.tick)
+        w.strays[i] = s
+        w.scare_near(s.x, s.y)
+        return
+    }
+    w.fx.cue(.HitBody, s.x, s.y, w.tick)
+    if w.rng.below(3) == 0 {
+        s.mood = .Flee
+        s.timer = w.rng.range_i32(50, 110)
+    } else if s.mood is .Idle | .Aim {
+        s.mood = .Advance
+        s.timer = w.rng.range_i32(10, 30)
+    }
+    w.strays[i] = s
+}
+
+/// Seeing a neighbour die sends some strays running.
+pub fn World.scare_near(mut w: World, x: i32, y: i32) {
+    for i in 0..w.strays.len() {
+        let s = w.strays[i]
+        if s.mood is .Dead || tc.math.length(s.x - x, s.y - y) > 70 * PX { continue }
+        if w.rng.below(3) == 0 {
+            w.strays[i].mood = .Flee
+            w.strays[i].timer = w.rng.range_i32(50, 110)
+        }
+    }
+}
+
+pub fn World.step_strays(mut w: World) {
+    let alive = w.phase is .Playing
+    for i in 0..w.strays.len() {
+        let s = w.strays[i]
+        let dx = w.player.x - s.x
+        let dy = w.player.y - s.y
+        if s.mood is .Dead || dx.abs() > STRAY_ACTIVE || dy.abs() > STRAY_ACTIVE { continue }
+        let dist = tc.math.length(dx, dy)
+        let to = tc.math.direction(dx, dy)
+        let sees = alive && dist < STRAY_SIGHT && w.grid.sees(s.x, s.y, w.player.x, w.player.y)
+        s.hurt = std.num.max(s.hurt - 1, 0)
+        s.timer -= 1
+        let speed: i32 = 0
+        match s.mood {
+            .Dead => (),
+            .Idle => {
+                if sees {
+                    s.mood = .Advance
+                    s.timer = w.rng.range_i32(20, 50)
+                } else if s.timer <= 0 {
+                    s.face = tc.math.nudge(s.face, w.rng.range_i32(-900, 900))
+                    s.timer = w.rng.range_i32(60, 180)
+                }
+            }
+            .Advance => {
+                if !alive {
+                    s.mood = .Idle
+                    s.timer = 60
+                } else {
+                    s.face = to
+                    speed = STRAY_WALK
+                    // Walk straight in from afar; once near, keep circling the way already chosen.
+                    if dist > STRAY_NEAR || !sees { s.go = to }
+                    if s.timer <= 0 {
+                        if sees {
+                            s.mood = .Aim
+                            s.timer = w.rng.range_i32(26, 42)
+                        } else {
+                            s.timer = 20
+                        }
+                    }
+                }
+            }
+            .Aim => {
+                s.face = to
+                if !sees {
+                    s.mood = .Advance
+                    s.timer = 20
+                } else if s.timer <= 0 {
+                    s.mood = .Burst
+                    s.shots = w.rng.range_i32(1, 4)
+                    s.timer = 0
+                }
+            }
+            .Burst => {
+                if s.timer <= 0 {
+                    let v = tc.math.nudge(s.face, w.rng.range_i32(-110, 111))
+                    let mx = s.x + tc.math.along(v.x, MUZZLE)
+                    let my = s.y + tc.math.along(v.y, MUZZLE)
+                    w.bullets.push(Bullet { x: s.x, y: s.y, v })
+                    w.fx.flash(mx, my)
+                    w.fx.cue(.StrayShot, s.x, s.y, w.tick)
+                    s.shots -= 1
+                    s.timer = 9
+                    if s.shots <= 0 {
+                        s.mood = .Advance
+                        s.timer = w.rng.range_i32(35, 90)
+                        // Step sideways after shooting.
+                        let left = w.rng.below(2) == 0
+                        s.go = if left { tc.math.Vec2 { x: -to.y, y: to.x } } else { tc.math.Vec2 { x: to.y, y: -to.x } }
+                    }
+                }
+            }
+            .Flee => {
+                s.go = tc.math.Vec2 { x: -to.x, y: -to.y }
+                s.face = s.go
+                speed = STRAY_RUN
+                if s.timer <= 0 {
+                    s.mood = .Advance
+                    s.timer = w.rng.range_i32(20, 60)
+                }
+            }
+        }
+        if speed > 0 {
+            s.walked += 1
+            let clear = slide(w.grid, mut s.x, mut s.y, tc.math.along(s.go.x, speed), tc.math.along(s.go.y, speed))
+            if !clear && dist <= STRAY_NEAR { s.go = tc.math.Vec2 { x: -s.go.x, y: -s.go.y } }
+        }
+        w.strays[i] = s
+    }
+    w.separate()
+}
+
+/// Pushes overlapping strays apart so a group stays readable.
+pub fn World.separate(mut w: World) {
+    for i in 0..w.strays.len() {
+        let a = w.strays[i]
+        if a.mood is .Dead | .Idle { continue }
+        for j in 0..w.strays.len() {
+            let b = w.strays[j]
+            let dx = a.x - b.x
+            let dy = a.y - b.y
+            if i == j || b.mood is .Dead || dx.abs() > 13 * PX || dy.abs() > 13 * PX { continue }
+            let away = tc.math.direction(dx, if dx == 0 && dy == 0 { i.to_i32() - j.to_i32() } else { dy })
+            let _ = slide(w.grid, mut a.x, mut a.y, away.x / 8, away.y / 8)
+        }
+        w.strays[i] = a
+    }
+}

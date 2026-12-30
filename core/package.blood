@@ -1,0 +1,6 @@
+/// Pure game rules: no host access and no FFI, so everything here also runs natively.
+Package {
+    name: "tc_core"
+    caps: []
+    test_caps: []
+}

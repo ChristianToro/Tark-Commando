@@ -1,0 +1,52 @@
+namespace tc.sim
+
+test "more penetration never does worse against the same armour" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    for _ in 0..4000 {
+        let full = rng.range_i32(10, 100)
+        let a = Armour { class: rng.range_i32(1, 7), left: rng.range_i32(1, full + 1), full }
+        let damage = rng.range_i32(1, 120)
+        let wear = rng.range_i32(1, 40)
+        let weak = rng.range_i32(0, 70)
+        let strong = weak + rng.range_i32(1, 30)
+        // The same volley from both: the better round must be ahead after every hit.
+        let x = a
+        let y = a
+        for _ in 0..6 {
+            let roll = rng.range_i32(0, ROLL)
+            let p = strike(x, damage, weak, wear, roll)
+            let q = strike(y, damage, strong, wear, roll)
+            assert q.damage >= p.damage && q.armour.left <= p.armour.left && (q.pierced || !p.pierced)
+            x = p.armour
+            y = q.armour
+        }
+    }
+}
+
+test "armour helps, wears out, and stopped rounds still hurt" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let a = Armour.plates()
+    let hits: i32 = 0
+    while a.stands() {
+        let hit = strike(a, 34, 18, 10, rng.range_i32(0, ROLL))
+        assert hit.damage > 0 && hit.damage < 34 && hit.armour.left < a.left
+        a = hit.armour
+        hits += 1
+    }
+    assert hits >= 3
+    assert strike(a, 34, 18, 10, ROLL - 1).damage == 34
+}
+
+/// Damage to plates on a middling roll.
+priv fn through(r: tc.content.Round) -> i32 {
+    let info = r.info()
+    strike(Armour.plates(), info.damage, info.pen, info.wear, ROLL / 3).damage
+}
+
+test "armour-piercing beats ball on plates and loses to it on flesh" {
+    for pair in [(tc.content.Round.NineBall, tc.content.Round.NineAp), (tc.content.Round.FiveBall, tc.content.Round.FiveAp)] {
+        assert pair.0.info().damage > pair.1.info().damage
+        assert pair.0.info().pen < pair.1.info().pen
+    }
+    assert through(.NineAp) > through(.NineBall)
+}

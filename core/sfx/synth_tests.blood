@@ -1,0 +1,22 @@
+namespace tc.sfx
+
+test "every cue has a sound that is audible and not clipped flat" {
+    let none: [u8; 1] = [0u8]
+    for id: u32 in 0..tc.sim.CUES {
+        let need = write(id, mut none)
+        assert need > 0
+        let out: Vec<u8> = Vec.filled<u8>(need, 0)
+        assert write(id, mut out) == need
+        let peak: i32 = 0
+        let flat: u64 = 0
+        for i in 0..need / 2 {
+            let raw = out[i * 2].to_i32() + out[i * 2 + 1].to_i32() * 256
+            let v = if raw > 32767 { raw - 65536 } else { raw }
+            peak = std.num.max(peak, v.abs())
+            if v.abs() >= 32000 { flat += 1 }
+        }
+        assert peak > 1500
+        assert flat * 20 < need / 2
+    }
+    assert write(tc.sim.CUES, mut none) == 0
+}

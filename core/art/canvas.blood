@@ -1,0 +1,55 @@
+/// A tiny RGBA painter for the sprite atlas. Colours are 0xRRGGBB.
+namespace tc.art
+
+/// Every sprite sits in the middle of a square cell this wide.
+pub const CELL: i32 = 24
+pub const COLS: i32 = 32
+pub const ROWS: i32 = 19
+
+pub struct Canvas {
+    pub px: Vec<u8>
+}
+
+pub fn Canvas.new() -> Canvas { Canvas { px: Vec.filled<u8>((CELL * COLS * CELL * ROWS * 4).to_u64(), 0) } }
+
+priv fn at(cell: i32, x: i32, y: i32) -> u64 {
+    (((cell / COLS * CELL + y) * CELL * COLS + cell % COLS * CELL + x) * 4).to_u64()
+}
+
+pub fn Canvas.set(mut c: Canvas, cell: i32, x: i32, y: i32, rgb: u32, alpha: u32) {
+    if x < 0 || y < 0 || x >= CELL || y >= CELL { return }
+    let i = at(cell, x, y)
+    c.px[i] = (rgb >> 16 & 255).to_u8()
+    c.px[i + 1] = (rgb >> 8 & 255).to_u8()
+    c.px[i + 2] = (rgb & 255).to_u8()
+    c.px[i + 3] = alpha.to_u8()
+}
+
+pub fn Canvas.alpha(c: Canvas, cell: i32, x: i32, y: i32) -> u8 {
+    if x < 0 || y < 0 || x >= CELL || y >= CELL { 0 } else { c.px[at(cell, x, y) + 3] }
+}
+
+/// Lightens (positive) or darkens (negative) a colour by up to 255 per channel.
+pub fn shade(rgb: u32, by: i32) -> u32 {
+    let r = tc.math.clamp((rgb >> 16 & 255).to_i32() + by, 0, 255).to_u32()
+    let g = tc.math.clamp((rgb >> 8 & 255).to_i32() + by, 0, 255).to_u32()
+    let b = tc.math.clamp((rgb & 255).to_i32() + by, 0, 255).to_u32()
+    r << 16 | g << 8 | b
+}
+
+/// Repeatable per-pixel noise in 0..n.
+pub fn grain(seed: i32, x: i32, y: i32, n: i32) -> i32 {
+    (std.rand.splitmix_word(seed.to_u64(), (y * 64 + x).to_u64()) >> 20 & 0xffff).to_i32() % n
+}
+
+/// Puts a dark line around whatever is already in the cell.
+pub fn Canvas.outline(mut c: Canvas, cell: i32, rgb: u32) {
+    let edge: Vec<(i32, i32)> = []
+    for y in 0..CELL {
+        for x in 0..CELL {
+            let near = c.alpha(cell, x - 1, y) > 0 || c.alpha(cell, x + 1, y) > 0 || c.alpha(cell, x, y - 1) > 0 || c.alpha(cell, x, y + 1) > 0
+            if near && c.alpha(cell, x, y) == 0 { edge.push((x, y)) }
+        }
+    }
+    for e in edge { c.set(cell, e.0, e.1, rgb, 255) }
+}

@@ -1,0 +1,141 @@
+/// A scripted player. It follows the shortest open route to the exit and shoots what it can see,
+/// using only the same inputs a person has. Tests and recorded raids are driven by it.
+namespace tc.bot
+
+/// Neighbouring tiles, preferring up the map.
+priv const AROUND: [(i32, i32); 4] = [(0, -1), (-1, 0), (1, 0), (0, 1)]
+
+pub struct Bot {
+    /// Steps to the exit for every tile, or -1 where feet can't go.
+    pub steps: Vec<i32>
+    pub fights: bool
+    /// The gun it reaches for first: 1..6.
+    pub gun: u32 = 2
+}
+
+/// Flood-fills the walkable tiles from the exits. Nothing is assumed broken.
+pub fn Bot.new(g: tc.sim.Grid, fights: bool) -> Bot {
+    let steps: Vec<i32> = Vec.filled<i32>(g.tiles.len(), -1)
+    let queue: Vec<i32> = Vec.with_capacity<i32>(g.tiles.len())
+    for i in 0..g.tiles.len() {
+        if g.tiles[i] == tc.sim.T_EXIT {
+            steps[i] = 0
+            queue.push(i.to_i32())
+        }
+    }
+    let head: u64 = 0
+    while head < queue.len() {
+        let i = queue[head]
+        head += 1
+        for d in AROUND {
+            let tx = i % g.w + d.0
+            let ty = i / g.w + d.1
+            let j = (ty * g.w + tx)
+            if !g.blocks(tx, ty, .Feet) && steps[j.to_u64()] < 0 {
+                steps[j.to_u64()] = steps[i.to_u64()] + 1
+                queue.push(j)
+            }
+        }
+    }
+    Bot { steps, fights }
+}
+
+pub fn Bot.reaches(b: Bot, g: tc.sim.Grid, x: i32, y: i32) -> bool {
+    b.steps[(y / tc.sim.TILE * g.w + x / tc.sim.TILE).to_u64()] >= 0
+}
+
+/// The centre of the next tile on the route.
+priv fn Bot.next(b: Bot, w: tc.sim.World) -> tc.math.Vec2 {
+    let g = w.grid.w
+    let tx = w.player.x / tc.sim.TILE
+    let ty = w.player.y / tc.sim.TILE
+    let best = tc.math.Vec2 { x: tx, y: ty }
+    let least = b.steps[(ty * g + tx).to_u64()]
+    for d in AROUND {
+        let nx = tx + d.0
+        let ny = ty + d.1
+        if w.grid.blocks(nx, ny, .Feet) { continue }
+        let s = b.steps[(ny * g + nx).to_u64()]
+        if s >= 0 && s < least {
+            least = s
+            best = tc.math.Vec2 { x: nx, y: ny }
+        }
+    }
+    tc.math.Vec2 { x: tc.sim.tile_center(best.x), y: tc.sim.tile_center(best.y) }
+}
+
+/// The number key to press: the favourite gun, or the next one with rounds left. 0 is no change.
+priv fn Bot.choose(b: Bot, w: tc.sim.World) -> u32 {
+    let n = w.rig.guns.len().to_u32()
+    if w.tick % 2 != 0 { return 0 }
+    for i in 0..n {
+        let k = (b.gun - 1 + i) % n
+        if w.rig.usable(k.to_u64()) { return if k.to_u64() == w.rig.held { 0 } else { k + 1 } }
+    }
+    0
+}
+
+pub fn Bot.input(b: Bot, w: tc.sim.World) -> tc.sim.Input {
+    let p = w.player
+    let gun = w.rig.guns[w.rig.held]
+    let foe: Option<tc.sim.Stray> = .None
+    let nearest: i32 = 230 * 256
+    let close: i32 = 0
+    if b.fights {
+        for s in w.strays {
+            if s.mood is .Dead { continue }
+            let d = tc.math.length(s.x - p.x, s.y - p.y)
+            if d < 120 * 256 { close += 1 }
+            // Only targets a bullet can reach: sandbags block shots but not sight.
+            let clear = d < nearest && !w.grid.trace(p.x, p.y, tc.math.direction(s.x - p.x, s.y - p.y), d, .Shot, 0).hit
+            if clear {
+                nearest = d
+                foe = .Some(s)
+            }
+        }
+    }
+    let goal = b.next(w)
+    let look = tc.math.Vec2 { x: goal.x, y: goal.y }
+    let buttons: u32 = 0
+    let gx = goal.x - p.x
+    let gy = goal.y - p.y
+    if foe is .Some(s) {
+        look = tc.math.Vec2 { x: s.x, y: s.y }
+        // Letting go now and then works in every fire mode.
+        if w.tick % 4 != 0 { buttons |= tc.sim.BTN_FIRE }
+        // Sidestep while shooting, changing direction every so often.
+        let left = w.tick / 38 % 2 == 0
+        let level = (s.x - p.x).abs() > (s.y - p.y).abs()
+        buttons |= if level { if left { tc.sim.BTN_UP } else { tc.sim.BTN_DOWN } } else { if left { tc.sim.BTN_LEFT } else { tc.sim.BTN_RIGHT } }
+        if close >= 2 && nearest > 60 * 256 && nearest < tc.sim.THROW_RANGE && w.grenades.is_empty() && w.tick % 8 == 0 { buttons |= tc.sim.BTN_GRENADE }
+    } else {
+        // A dead zone stops it jittering across the tile centre.
+        if gx > 512 { buttons |= tc.sim.BTN_RIGHT }
+        if gx < -512 { buttons |= tc.sim.BTN_LEFT }
+        if gy > 512 { buttons |= tc.sim.BTN_DOWN }
+        if gy < -512 { buttons |= tc.sim.BTN_UP }
+        if gun.mag.count() * 2 < gun.mag.capacity && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
+    }
+    if gun.jammed && w.tick % 2 == 0 { buttons |= tc.sim.BTN_RELOAD }
+    buttons |= b.choose(w) << tc.sim.GUN_SHIFT
+    tc.sim.Input { buttons, aim_x: look.x - w.cam.x, aim_y: look.y - w.cam.y }
+}
+
+/// Plays one raid to its end or `limit` ticks, recording every input.
+pub fn play(seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
+    play_with(2, seed, fights, limit, mut log)
+}
+
+/// The same, with a favourite gun: 1..6.
+pub fn play_with(gun: u32, seed: u64, fights: bool, limit: u64, mut log: std.bytes.Bytes) -> tc.sim.World {
+    let w = tc.sim.World.new(seed)
+    if !fights { w.strays.clear() }
+    let bot = Bot.new(w.grid, fights)
+    bot.gun = gun
+    while w.phase is .Playing && w.tick < limit {
+        let i = bot.input(w)
+        i.write(mut log)
+        w.step(i)
+    }
+    w
+}

@@ -1,0 +1,78 @@
+/// Integer helpers for the simulation. Positions are i32 in 1/256 px and directions are vectors of
+/// length 1024; floats are never used, so every platform computes the same world.
+namespace tc.math
+
+pub const ONE: i32 = 256
+/// Length of a direction vector.
+pub const UNIT: i32 = 1024
+
+pub const FNV_OFFSET: u64 = 0xcbf29ce484222325
+pub const FNV_PRIME: u64 = 0x100000001b3
+
+/// One of 32 compass steps, clockwise on screen from "right" (y points down).
+pub const DIRS: u32 = 32
+priv const QUARTER: [i32; 9] = [1024, 1004, 946, 851, 724, 569, 392, 200, 0]
+
+@derive(Copy, Eq, Show)
+pub struct Vec2 {
+    pub x: i32
+    pub y: i32
+}
+
+pub fn clamp(x: i32, lo: i32, hi: i32) -> i32 { if x < lo { lo } else if x > hi { hi } else { x } }
+
+/// Moves `x` toward `goal` by at most `by`.
+pub fn approach(x: i32, goal: i32, by: i32) -> i32 {
+    if x < goal { std.num.min(x + by, goal) } else { std.num.max(x - by, goal) }
+}
+
+pub fn length(dx: i32, dy: i32) -> i32 {
+    let x = dx.to_i64()
+    let y = dy.to_i64()
+    (x * x + y * y).to_u64().isqrt().to_i32()
+}
+
+/// The direction of (dx, dy), or straight up for a zero vector.
+pub fn direction(dx: i32, dy: i32) -> Vec2 {
+    let len = length(dx, dy)
+    if len == 0 { return Vec2 { x: 0, y: -UNIT } }
+    let n = len.to_i64()
+    let u = UNIT.to_i64()
+    Vec2 { x: (dx.to_i64() * u / n).to_i32(), y: (dy.to_i64() * u / n).to_i32() }
+}
+
+/// `v` scaled by `d / UNIT`: the offset `d` along a direction.
+pub fn along(v: i32, d: i32) -> i32 { (v.to_i64() * d.to_i64() / UNIT.to_i64()).to_i32() }
+
+/// Turns a direction by a small sideways amount, in the same 1024ths.
+pub fn nudge(v: Vec2, by: i32) -> Vec2 { direction(v.x - along(v.y, by), v.y + along(v.x, by)) }
+
+pub fn cos32(d: u32) -> i32 {
+    let k = d % DIRS
+    if k <= 8 { QUARTER[k.to_u64()] } else if k <= 16 { -QUARTER[(16 - k).to_u64()] }
+    else if k <= 24 { -QUARTER[(k - 16).to_u64()] } else { QUARTER[(32 - k).to_u64()] }
+}
+
+pub fn sin32(d: u32) -> i32 { cos32(d + 24) }
+
+/// The nearest of the 32 compass steps.
+pub fn dir32(v: Vec2) -> u32 {
+    let best: u32 = 0
+    let score: i32 = std.i32.MIN
+    for d: u32 in 0..DIRS {
+        let s = v.x * cos32(d) + v.y * sin32(d)
+        if s > score {
+            score = s
+            best = d
+        }
+    }
+    best
+}
+
+/// Folds one word into a running state hash.
+@inline
+pub fn mix(h: u64, v: u64) -> u64 { (h ^ v).wrapping_mul(FNV_PRIME).wrapping_add(h >> 29) }
+
+/// Folds a signed value. Each value fills its own low 32 bits, so sign can't leak between fields.
+@inline
+pub fn mix_i32(h: u64, v: i32) -> u64 { mix(h, v.to_u32().to_u64()) }
