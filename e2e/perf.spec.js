@@ -15,10 +15,10 @@ test('step plus frame stays under budget through whole raids', async ({ page }) 
     };
     const raid = (each) => {
       game.open(1n);
-      for (let at = 0; at < log.length; at += 12) each(() => {
-        game.step(v.getUint32(at, true), v.getInt32(at + 4, true), v.getInt32(at + 8, true));
+      for (let at = 0; at < log.length; at += 16) each(() => {
+        game.step(v.getUint32(at, true), v.getInt32(at + 4, true), v.getInt32(at + 8, true), v.getUint32(at + 12, true));
         return game.frame();
-      }, at / 12);
+      }, at / 16);
     };
     const sim = [];
     let sprites = 0;
@@ -35,7 +35,7 @@ test('step plus frame stays under budget through whole raids', async ({ page }) 
     game.open(1n);
     const draw = [];
     for (let t = 0; t < 620; t++) {
-      game.step(v.getUint32(t * 12, true), v.getInt32(t * 12 + 4, true), v.getInt32(t * 12 + 8, true));
+      game.step(v.getUint32(t * 16, true), v.getInt32(t * 16 + 4, true), v.getInt32(t * 16 + 8, true), v.getUint32(t * 16 + 12, true));
       if (t < 500) continue;
       await new Promise(requestAnimationFrame);
       const words = game.frame();

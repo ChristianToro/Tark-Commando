@@ -1,0 +1,153 @@
+/// The bag screen and the raid report, as JSON for the shell to lay out. Only needed while one of
+/// them is up; everything drawn during play is in the frame.
+namespace tc.view
+
+@derive(std.Json)
+pub struct Panel {
+    /// The bags that are open: chest rig, backpack, then whatever is being searched.
+    pub bags: Vec<BagView>
+    pub exits: Vec<ExitView>
+    /// The worth of what is carried now and what was carried in. Worn armour and guns aren't counted.
+    pub worth: i32
+    pub brought: i32
+    /// The goods carried, for the report.
+    pub goods: Vec<GoodsView>
+    pub ticks: u64
+    pub kills: i32
+}
+
+@derive(std.Json)
+pub struct BagView {
+    /// The number a command uses for it.
+    pub id: u64
+    pub name: str
+    pub w: i32
+    pub h: i32
+    /// Still being searched, so its contents aren't listed.
+    pub hidden: bool
+    pub items: Vec<ItemView>
+}
+
+@derive(std.Json)
+pub struct ItemView {
+    pub x: i32
+    pub y: i32
+    /// Cells as it lies.
+    pub w: i32
+    pub h: i32
+    pub turned: bool
+    pub kind: str
+    /// Short enough for one cell.
+    pub label: str
+    pub name: str
+    pub note: str
+    pub count: i32
+    pub worth: i32
+}
+
+@derive(std.Json)
+pub struct ExitView {
+    pub name: str
+    pub open: bool
+    pub note: str
+    /// The way there from the player, in tiles.
+    pub place: str
+}
+
+@derive(std.Json)
+pub struct GoodsView {
+    pub name: str
+    pub count: i32
+}
+
+priv fn kind_of(t: tc.meta.Thing) -> str {
+    match t { .Mag(_) => "mag", .Ammo(_) => "ammo", .Cure(_) => "cure", .Grenade => "grenade", .Vest(_) => "vest", .Good(_) => "good" }
+}
+
+/// Magazines say what is in them, since that is what you are looking for.
+priv fn label_of(i: tc.meta.Item) -> str {
+    match i.thing {
+        .Mag(g) => {
+            let gun = match g { .Pistol => "Pistol", .Smg => "SMG", .Shotgun => "Pump", .Carbine => "Carb", .Battle => "Battle", .Marksman => "Marks" }
+            let round = match i.top() {
+                .None => "empty",
+                .Some(r) => match r { .NineScrap => "scrap", .NineAp | .FiveAp | .SevenAp => "AP", _ => "ball" },
+            }
+            "$gun $round"
+        }
+        .Ammo(r) => match r {
+            .NineScrap => "9 scrap", .NineBall => "9 ball", .NineAp => "9 AP", .Buck => "12 buck", .Slug => "12 slug",
+            .FiveBall => "5.5 ball", .FiveAp => "5.5 AP", .SevenBall => "7.6 ball", .SevenAp => "7.6 AP",
+        },
+        .Cure(m) => match m { .Tourniquet => "Tourn.", .Painkillers => "Pain pills", _ => i.thing.name() },
+        .Vest(_) => "${i.thing.name()} ${i.armour.left * 100 / i.armour.full}%",
+        _ => i.thing.name(),
+    }
+}
+
+/// What a glance tells you. Magazines are never counted out loud.
+priv fn note_of(i: tc.meta.Item) -> str {
+    match i.thing {
+        .Mag(_) => match i.top() {
+            .None => "empty",
+            .Some(r) => {
+                let n = i.rounds.len().to_i32()
+                let full = if n * 4 <= i.capacity { "nearly empty" } else if n * 3 <= i.capacity * 2 { "about half" } else { "full" }
+                "${r.name()}, $full"
+            }
+        },
+        .Vest(class) => "class $class, ${i.armour.left * 100 / i.armour.full}%",
+        _ => "",
+    }
+}
+
+priv fn bag_view(id: u64, name: str, b: tc.meta.Bag, hidden: bool) -> BagView {
+    let items: Vec<ItemView> = []
+    if !hidden {
+        for p in b.items {
+            let (w, h) = p.item.thing.lies(p.spot.turned)
+            items.push(ItemView {
+                x: p.spot.x, y: p.spot.y, w, h, turned: p.spot.turned, kind: kind_of(p.item.thing), label: label_of(p.item), name: p.item.thing.name(),
+                note: note_of(p.item), count: p.item.count, worth: p.item.worth(),
+            })
+        }
+    }
+    BagView { id, name: name.clone(), w: b.w, h: b.h, hidden, items }
+}
+
+priv fn exit_place(w: tc.sim.World, e: tc.sim.Way) -> str {
+    let i = w.grid.tiles.find_index({ t => t == e.tile() }) ?? 0
+    let dx = (i % w.grid.w.to_u64()).to_i32() - w.player.x / tc.sim.TILE
+    let dy = (i / w.grid.w.to_u64()).to_i32() - w.player.y / tc.sim.TILE
+    let up = if dy < 0 { "up" } else { "down" }
+    let side = if dx < 0 { "left" } else { "right" }
+    "${dy.abs()} $up, ${dx.abs()} $side"
+}
+
+priv fn exit_note(w: tc.sim.World, e: tc.sim.Way) -> str {
+    match e {
+        .Gate => "always open",
+        .Drain => if w.usable(e) {
+            let left = (tc.sim.DRAIN_SHUTS - w.tick) / 60
+            let tens = if left % 60 < 10 { "0" } else { "" }
+            "floods in ${left / 60}:$tens${left % 60}"
+        } else { "flooded" },
+        .Truck => "costs goods worth ${tc.sim.FARE}",
+    }
+}
+
+pub fn panel(w: tc.sim.World) -> str {
+    let l = w.rig.load
+    let bags: Vec<BagView> = [bag_view(tc.meta.CHEST, "Chest rig", l.bags[tc.meta.CHEST], false), bag_view(tc.meta.PACK, "Backpack", l.bags[tc.meta.PACK], false)]
+    if w.open is .Some(i) {
+        let hidden = !w.revealed()
+        bags.push(if hidden { bag_view(tc.meta.LOOT, w.loots[i].kind.name(), w.loots[i].bag, true) } else { bag_view(tc.meta.LOOT, w.loots[i].kind.name(), l.bags[tc.meta.LOOT], false) })
+    }
+    let goods: Vec<GoodsView> = []
+    for g in tc.meta.GOODS {
+        let count = l.count(.Good(g))
+        if count > 0 { goods.push(GoodsView { name: tc.meta.Thing.Good(g).name(), count }) }
+    }
+    let exits = [ExitView { name: e.name(), open: w.usable(e), note: exit_note(w, e), place: exit_place(w, e) } for e in tc.sim.WAYS]
+    std.json.encode(Panel { bags, exits, worth: l.worth(), brought: w.brought, goods, ticks: w.tick, kills: w.kills })
+}

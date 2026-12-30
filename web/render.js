@@ -1,5 +1,5 @@
 // Draws a packed frame on the 480x270 canvas. The layout is documented in core/view/frame.blood.
-export const HEADER = 48;
+export const HEADER = 56;
 export const SPRITE = 4;
 export const LINE = 5;
 export const H = {
@@ -8,6 +8,7 @@ export const H = {
   GUN: 16, MODE: 17, ROUND: 18, ACTION: 19, PROGRESS: 20, JAMMED: 21, SPARES: 22, LOOSE: 23,
   ARMOUR: 24, ARMOUR_LEFT: 25, CONDITION: 26, KIT: 27, SIGHTS: 28, PREFER: 29,
   ZONES: 30, LIGHT: 35, HEAVY: 36, BROKEN: 37, RELIEF: 38, MEDS: 39, TREAT: 44, PAIN: 45,
+  SCREEN: 46, GOODS: 47, TIME: 48, NEAR: 49, EXIT: 50, EXIT_OPEN: 51, LEAVING: 52, ALARM: 53, FARE: 54,
 };
 const ONE = 256;
 // Head, thorax, stomach, arms, legs: x, y, width, height of each part.
@@ -75,7 +76,8 @@ export class Renderer {
       ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
     }
     this.body(words);
-    if (words[H.PHASE] === 0) this.crosshair(words);
+    if (words[H.PHASE] === 0 && !words[H.SCREEN]) this.crosshair(words);
+    if (words[H.LEAVING] > 0) this.leaving(words[H.LEAVING] / 1024);
   }
 
   // A small figure, bottom left: each zone goes from green to red, and black when gone. A red edge is
@@ -99,6 +101,16 @@ export class Renderer {
         }
       }
     });
+  }
+
+  // Fills up while holding out at an exit.
+  leaving(part) {
+    const { ctx } = this;
+    const x = this.canvas.width / 2 - 50;
+    ctx.fillStyle = '#10100c';
+    ctx.fillRect(x - 1, 41, 102, 6);
+    ctx.fillStyle = '#c9b04a';
+    ctx.fillRect(x, 42, Math.round(100 * part), 4);
   }
 
   // The gap shows how far shots may stray.

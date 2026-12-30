@@ -93,15 +93,11 @@ pub fn Med.ticks(m: Med) -> i32 {
     match m { .Bandage => 80, .Tourniquet => 60, .Splint => 130, .Medkit => 170, .Painkillers => 45 }
 }
 
-/// Medicine carried, in the order of `MEDS`. The grid inventory replaces it in M4.
+/// How much of each medicine is in the bags, in the order of `MEDS`.
 @derive(Copy)
-pub struct Pouch { pub count: [i32; 5] = [3, 1, 1, 1, 1] }
-
-pub const MED_MAX: i32 = 5
+pub struct Pouch { pub count: [i32; 5] }
 
 pub fn Pouch.has(p: Pouch, m: Med) -> bool { p.count[m.id()] > 0 }
-
-pub fn Pouch.add(mut p: Pouch, m: Med, n: i32) { p.count[m.id()] = std.num.min(p.count[m.id()] + n, MED_MAX) }
 
 /// Whether this medicine would do anything for this body.
 pub fn Med.helps(m: Med, b: Body) -> bool {

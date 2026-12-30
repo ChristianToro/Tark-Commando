@@ -1,0 +1,261 @@
+/// The grid inventory. A bag is a grid of cells and an item takes a rectangle of them. Items are
+/// moved, never copied, and anything that doesn't fit is handed back.
+namespace tc.meta
+
+/// Bags are never larger than this either way, so a cell fits in six bits of a command.
+pub const SIDE_MAX: i32 = 8
+
+/// A place in a bag. Turned swaps the item's width and height.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: i32
+    pub y: i32
+    pub turned: bool = false
+}
+
+pub struct Placed {
+    pub item: Item
+    pub spot: Spot
+}
+
+pub struct Bag {
+    pub w: i32
+    pub h: i32
+    pub items: Vec<Placed> = []
+}
+
+pub fn Bag.new(w: i32, h: i32) -> Bag { Bag { w, h } }
+
+/// Cells across and down as it lies.
+pub fn Thing.lies(t: Thing, turned: bool) -> (i32, i32) {
+    let (w, h) = t.size()
+    if turned { (h, w) } else { (w, h) }
+}
+
+/// The item covering a cell.
+pub fn Bag.at(b: Bag, x: i32, y: i32) -> Option<u64> {
+    for i in 0..b.items.len() {
+        let s = b.items[i].spot
+        let (w, h) = b.items[i].item.thing.lies(s.turned)
+        if x >= s.x && y >= s.y && x < s.x + w && y < s.y + h { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a thing could lie there, ignoring item `except` (the one being moved).
+pub fn Bag.free(b: Bag, t: Thing, s: Spot, except: Option<u64>) -> bool {
+    let (w, h) = t.lies(s.turned)
+    if s.x < 0 || s.y < 0 || s.x + w > b.w || s.y + h > b.h { return false }
+    for i in 0..b.items.len() {
+        if except == .Some(i) { continue }
+        let o = b.items[i].spot
+        let (ow, oh) = b.items[i].item.thing.lies(o.turned)
+        if s.x < o.x + ow && o.x < s.x + w && s.y < o.y + oh && o.y < s.y + h { return false }
+    }
+    true
+}
+
+/// The first free place, upright if possible.
+pub fn Bag.room(b: Bag, t: Thing) -> Option<Spot> {
+    let (w, h) = t.size()
+    for turned in [false, true] {
+        if turned && w == h { break }
+        for y in 0..b.h {
+            for x in 0..b.w {
+                let s = Spot { x, y, turned }
+                if b.free(t, s, .None) { return .Some(s) }
+            }
+        }
+    }
+    .None
+}
+
+/// Moves as many as fit from one stack onto another, returning how many are left over.
+priv fn Bag.top_up(mut b: Bag, i: u64, t: Thing, count: i32) -> i32 {
+    if b.items[i].item.thing != t { return count }
+    let n = tc.math.clamp(t.stack() - b.items[i].item.count, 0, count)
+    b.items[i].item.count += n
+    count - n
+}
+
+/// Puts an item in: onto stacks of the same thing first, then in the first free place. Hands back
+/// what didn't fit.
+pub fn Bag.add(mut b: Bag, move item: Item) -> Option<Item> {
+    if item.thing.stack() > 1 {
+        for i in 0..b.items.len() { item.count = b.top_up(i, item.thing, item.count) }
+        if item.count == 0 { return .None }
+    }
+    let .Some(spot) = b.room(item.thing) else { return .Some(item) }
+    b.items.push(Placed { item, spot })
+    .None
+}
+
+/// Takes item `i` out.
+pub fn Bag.take(mut b: Bag, i: u64) -> Placed {
+    b.items.swap_remove(i) ?? Placed { item: Item.of(.Grenade, 0), spot: Spot { x: 0, y: 0 } }
+}
+
+/// Takes `n` off a stack, and the item with it when none are left.
+priv fn Bag.reduce(mut b: Bag, i: u64, n: i32) {
+    b.items[i].item.count -= n
+    if b.items[i].item.count <= 0 { let _ = b.take(i) }
+}
+
+pub fn Bag.hash(b: Bag, seed: u64) -> u64 {
+    let h = tc.math.mix_i32(tc.math.mix_i32(seed, b.w), b.h)
+    h = tc.math.mix(h, b.items.len())
+    for p in b.items {
+        h = p.item.hash(h)
+        for v in [p.spot.x, p.spot.y, if p.spot.turned { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
+    }
+    h
+}
+
+pub const CHEST: u64 = 0
+pub const PACK: u64 = 1
+/// Whatever is being searched. It has no cells while nothing is.
+pub const LOOT: u64 = 2
+
+/// The player's bags, plus the open container, so everything moves by the same rules.
+pub struct Load {
+    /// In the order of `CHEST`, `PACK` and `LOOT`.
+    pub bags: Vec<Bag>
+    /// Let go of this tick. The world puts it on the ground.
+    pub dropped: Vec<Item> = []
+}
+
+pub fn Load.new() -> Load { Load { bags: [Bag.new(6, 4), Bag.new(6, 7), Bag.new(0, 0)] } }
+
+/// Puts an item away: small useful things in the chest rig, the rest in the backpack, or wherever
+/// there is room. Hands back what didn't fit.
+pub fn Load.stow(mut l: Load, move item: Item) -> Option<Item> {
+    let first = if item.thing is .Good(_) | .Vest(_) { PACK } else { CHEST }
+    let .Some(rest) = l.bags[first].add(move item) else { return .None }
+    l.bags[PACK - first].add(move rest)
+}
+
+/// Puts an item away, or lets it fall.
+pub fn Load.keep(mut l: Load, move item: Item) {
+    if l.stow(move item) is .Some(rest) { l.dropped.push(rest) }
+}
+
+/// Moves whatever covers a cell to another place, or onto a stack of the same thing. Changes nothing
+/// and returns false if it can't.
+pub fn Load.shift(mut l: Load, from: u64, x: i32, y: i32, to: u64, spot: Spot) -> bool {
+    let .Some(i) = l.bags[from].at(x, y) else { return false }
+    let thing = l.bags[from].items[i].item.thing
+    let under = l.bags[to].at(spot.x, spot.y)
+    if under is .Some(j) && !(from == to && i == j) && thing.stack() > 1 {
+        let count = l.bags[from].items[i].item.count
+        let left = l.bags[to].top_up(j, thing, count)
+        l.bags[from].reduce(i, count - left)
+        return left < count
+    }
+    if !l.bags[to].free(thing, spot, if from == to { .Some(i) } else { .None }) { return false }
+    let p = l.bags[from].take(i)
+    p.spot = spot
+    l.bags[to].items.push(p)
+    true
+}
+
+/// Sends an item across: out of a container into the bags, or from the bags into the open container,
+/// or between the bags if none is open. Whatever doesn't fit stays where it was.
+pub fn Load.send(mut l: Load, from: u64, x: i32, y: i32) -> bool {
+    let .Some(i) = l.bags[from].at(x, y) else { return false }
+    let p = l.bags[from].take(i)
+    let spot = p.spot
+    let count = p.item.count
+    let to = if l.bags[LOOT].w > 0 { LOOT } else { PACK - from }
+    let rest = if from == LOOT { l.stow(move p.item) } else { l.bags[to].add(move p.item) }
+    if rest is .Some(r) {
+        let left = r.count
+        l.bags[from].items.push(Placed { item: r, spot })
+        return left < count
+    }
+    true
+}
+
+/// Lets go of an item. It isn't lost: the world puts it on the ground.
+pub fn Load.drop(mut l: Load, from: u64, x: i32, y: i32) -> bool {
+    let .Some(i) = l.bags[from].at(x, y) else { return false }
+    let p = l.bags[from].take(i)
+    l.dropped.push(p.item)
+    true
+}
+
+/// Empties the open container into the bags as far as there is room, the most valuable first.
+/// Returns whether anything moved.
+pub fn Load.take_all(mut l: Load) -> bool {
+    let held = std.mem.take(mut l.bags[LOOT].items)
+    held.sort_by { a, b => b.item.worth().cmp(a.item.worth()) }
+    let moved = false
+    for p in move held {
+        let spot = p.spot
+        let count = p.item.count
+        if l.stow(move p.item) is .Some(r) {
+            if r.count < count { moved = true }
+            l.bags[LOOT].items.push(Placed { item: r, spot })
+        } else {
+            moved = true
+        }
+    }
+    moved
+}
+
+/// How many of a thing the player carries.
+pub fn Load.count(l: Load, t: Thing) -> i32 {
+    let n: i32 = 0
+    for b in [CHEST, PACK] { for p in l.bags[b].items { if p.item.thing == t { n += p.item.count } } }
+    n
+}
+
+/// Uses one up. False if there is none.
+pub fn Load.spend(mut l: Load, t: Thing) -> bool {
+    for b in [CHEST, PACK] {
+        for i in 0..l.bags[b].items.len() {
+            if l.bags[b].items[i].item.thing == t {
+                l.bags[b].reduce(i, 1)
+                return true
+            }
+        }
+    }
+    false
+}
+
+pub fn Load.worth(l: Load) -> i32 {
+    let n: i32 = 0
+    for b in [CHEST, PACK] { for p in l.bags[b].items { n += p.item.worth() } }
+    n
+}
+
+/// What the goods carried are worth: all a smuggler will take.
+pub fn Load.goods(l: Load) -> i32 {
+    let n: i32 = 0
+    for g in GOODS { n += l.count(.Good(g)) * Thing.Good(g).value() }
+    n
+}
+
+/// Hands over goods worth at least `price`, the cheapest first. Pays nothing if there isn't enough.
+pub fn Load.pay(mut l: Load, price: i32) -> bool {
+    if l.goods() < price { return false }
+    let owed = price
+    while owed > 0 {
+        let best: Option<Goods> = .None
+        for g in GOODS {
+            if l.count(.Good(g)) == 0 { continue }
+            let cheaper = match best { .Some(b) => Thing.Good(g).value() < Thing.Good(b).value(), .None => true }
+            if cheaper { best = .Some(g) }
+        }
+        let .Some(g) = best else { return false }
+        let _ = l.spend(.Good(g))
+        owed -= Thing.Good(g).value()
+    }
+    true
+}
+
+pub fn Load.hash(l: Load, seed: u64) -> u64 {
+    let h = seed
+    for b in l.bags { h = b.hash(h) }
+    for i in l.dropped { h = i.hash(h) }
+    h
+}

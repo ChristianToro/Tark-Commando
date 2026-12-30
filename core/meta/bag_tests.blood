@@ -1,0 +1,110 @@
+namespace tc.meta
+
+/// Every kind of thing there is.
+priv fn everything() -> Vec<Item> {
+    let all: Vec<Item> = []
+    for g in tc.content.GUNS {
+        if !g.info().tube { all.push(Item.mag(g, .NineBall, 7 + g.id())) }
+    }
+    for r in tc.content.ROUNDS { all.push(Item.of(.Ammo(r), 5)) }
+    for m in tc.sim.MEDS { all.push(Item.of(.Cure(m), 1)) }
+    for g in GOODS { all.push(Item.of(.Good(g), 1)) }
+    all.push(Item.of(.Grenade, 1))
+    for a in [tc.sim.Armour.vest(), tc.sim.Armour.plates(), tc.sim.Armour.heavy()] { all.push(Item.vest(a)) }
+    all
+}
+
+/// Items lie inside their bag, none share a cell, and no stack is empty or overfull.
+priv fn check_bag(b: Bag) {
+    let used: Vec<bool> = Vec.filled<bool>((b.w * b.h).to_u64(), false)
+    for p in b.items {
+        assert p.item.count >= 1 && p.item.count <= p.item.thing.stack()
+        let (w, h) = p.item.thing.lies(p.spot.turned)
+        assert p.spot.x >= 0 && p.spot.y >= 0 && p.spot.x + w <= b.w && p.spot.y + h <= b.h
+        for y in p.spot.y..p.spot.y + h {
+            for x in p.spot.x..p.spot.x + w {
+                let cell = (y * b.w + x).to_u64()
+                assert !used[cell]
+                used[cell] = true
+            }
+        }
+    }
+}
+
+/// How many of each thing there are anywhere, by id, and the rounds in magazines after them.
+priv fn census(l: Load) -> Vec<i32> {
+    let n: Vec<i32> = Vec.filled<i32>(80, 0)
+    for b in l.bags { for p in b.items { tally(mut n, p.item) } }
+    for i in l.dropped { tally(mut n, i) }
+    n
+}
+
+priv fn tally(mut n: Vec<i32>, i: Item) {
+    n[i.thing.id().to_u64()] += i.count
+    n[79] += i.rounds.len().to_i32()
+}
+
+test "items never overlap, duplicate or vanish, whatever is moved where" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let l = Load.new()
+    l.bags[LOOT] = Bag.new(8, 8)
+    for _ in 0..2 { for i in everything() { l.keep(i.clone()) } }
+    let start = census(l)
+    let moves: i32 = 0
+    for _ in 0..3000 {
+        let from = rng.below(3)
+        let x = rng.range_i32(0, SIDE_MAX)
+        let y = rng.range_i32(0, SIDE_MAX)
+        let moved = match rng.below(12) {
+            0 | 1 | 2 => l.send(from, x, y),
+            3 => l.take_all(),
+            4 => l.drop(from, x, y),
+            5 => {
+                // Pick something up again.
+                if l.dropped.try_pop() is .Some(i) { l.keep(i) }
+                true
+            }
+            _ => l.shift(from, x, y, rng.below(3), Spot { x: rng.range_i32(0, SIDE_MAX), y: rng.range_i32(0, SIDE_MAX), turned: rng.below(2) == 0 }),
+        }
+        if moved { moves += 1 }
+        for b in l.bags { check_bag(b) }
+        assert census(l) == start
+    }
+    assert moves > 300
+}
+
+test "a full bag hands the item back, and turning can make it fit" {
+    let b = Bag.new(3, 2)
+    assert b.add(Item.of(.Good(.Tools), 1)).is_none()
+    assert b.add(Item.of(.Grenade, 1)).is_some()
+    let flat = Bag.new(2, 1)
+    assert flat.add(Item.of(.Good(.Papers), 1)).is_none()
+    assert flat.items[0].spot.turned
+}
+
+test "stacks fill up before taking a new place" {
+    let b = Bag.new(2, 1)
+    assert b.add(Item.of(.Ammo(.NineBall), 25)).is_none()
+    assert b.add(Item.of(.Ammo(.NineBall), 10)).is_none()
+    assert b.items.len() == 2 && b.items[0].item.count == 30 && b.items[1].item.count == 5
+    let rest = b.add(Item.of(.Ammo(.NineBall), 30))
+    assert rest is .Some(r) && r.count == 5
+}
+
+test "a magazine keeps its rounds through every move" {
+    let l = Load.new()
+    l.keep(Item.mag(.Carbine, .FiveAp, 12))
+    assert l.shift(CHEST, 0, 1, PACK, Spot { x: 3, y: 3, turned: true })
+    let .Some(i) = l.bags[PACK].at(4, 3) else { fail NotFound {} }
+    assert l.bags[PACK].items[i].item.rounds.len() == 12
+    assert !l.shift(PACK, 3, 3, CHEST, Spot { x: 5, y: 3, turned: true })
+    assert l.bags[PACK].items.len() == 1
+}
+
+test "paying takes the cheapest goods that cover it, or nothing" {
+    let l = Load.new()
+    for g in [Goods.Papers, .Wire, .Wire, .Board] { l.keep(Item.of(.Good(g), 1)) }
+    assert !l.pay(1000) && l.goods() == 540
+    assert l.pay(200)
+    assert l.goods() == 320 && l.count(.Good(.Papers)) == 1
+}

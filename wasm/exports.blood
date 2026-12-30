@@ -1,5 +1,5 @@
 /// The browser's view of the game. State lives in a `std.hot` box behind an opaque handle.
-/// `tc_view`, `tc_command` and `tc_save` arrive with the milestones that use them.
+/// `tc_command` and `tc_save` arrive with the milestones that use them.
 namespace tc.wasm
 
 priv const DEFAULT_SEED: u64 = 1
@@ -13,7 +13,7 @@ pub fn tc_open(save: [u8]) -> u64 {
     std.hot.box_new<tc.sim.World>(if crowd > 0 { tc.sim.World.crowd(seed, std.num.min(crowd, 500).to_u64()) } else { tc.sim.World.new(seed) })
 }
 
-/// Steps one tick from a 12-byte input. Returns 1, or 0 for a bad handle or a short input.
+/// Steps one tick from a 16-byte input. Returns 1, or 0 for a bad handle or a short input.
 @export("tc_step")
 pub fn tc_step(h: u64, input: [u8]) -> u32 {
     if input.len() < tc.sim.INPUT_BYTES { return 0 }
@@ -56,7 +56,20 @@ pub fn tc_sfx(id: u32, mut out: [u8]) -> u32 { tc.sfx.write(id, mut out).to_u32(
 /// Writes the names of guns, rounds and kits as JSON. Returns the size needed.
 @export("tc_names")
 pub fn tc_names(mut out: [u8]) -> u32 {
-    let text = tc.view.catalogue()
+    write_text(tc.view.catalogue(), mut out)
+}
+
+/// Writes the bag screen and raid report as JSON (core/view/panel.blood). Returns the size needed, or
+/// 0 for a bad handle.
+@export("tc_view")
+pub fn tc_view(h: u64, mut out: [u8]) -> u32 {
+    let .Some(w) = std.hot.try_box_take<tc.sim.World>(h) else { return 0 }
+    let text = tc.view.panel(w)
+    let _ = std.hot.try_box_put<tc.sim.World>(h, move w)
+    write_text(text, mut out)
+}
+
+priv fn write_text(text: str, mut out: [u8]) -> u32 {
     if out.len() >= text.len() { for i in 0..text.len() { out[i] = text.byte(i) } }
     text.len().to_u32()
 }
@@ -74,6 +87,7 @@ pub fn root(flag: u32) -> u32 {
         let _ = tc_atlas(mut out)
         let _ = tc_sfx(0, mut out)
         let _ = tc_names(mut out)
+        let _ = tc_view(h, mut out)
         let _ = tc_close(h)
     }
     0x5443_4d30

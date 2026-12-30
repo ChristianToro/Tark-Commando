@@ -51,6 +51,7 @@ pub fn World.hurt_foe(mut w: World, i: u64, zone: Zone, amount: i32, push: tc.ma
         w.kills += 1
         w.fx.cue(.Kill, s.x, s.y, w.tick)
         w.foes[i] = s
+        w.leave_body(s)
         w.scare_near(s.x, s.y)
         return
     }
@@ -171,7 +172,7 @@ pub fn World.step_foes(mut w: World) {
         let s = w.foes[i]
         let dx = w.player.x - s.x
         let dy = w.player.y - s.y
-        if s.mood is .Dead || dx.abs() > FOE_ACTIVE || dy.abs() > FOE_ACTIVE { continue }
+        if s.mood is .Dead || (!s.hunter && (dx.abs() > FOE_ACTIVE || dy.abs() > FOE_ACTIVE)) { continue }
         s.hurt = std.num.max(s.hurt - 1, 0)
         w.think(mut s, dx, dy)
         w.foes[i] = s

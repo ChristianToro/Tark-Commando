@@ -87,8 +87,8 @@ pub enum Action { Ready, Swap, Insert, Clear, Check, Draw, Refit }
 pub struct Rig {
     pub guns: Vec<Gun>
     pub held: u64
-    pub spares: Vec<Magazine>
-    pub loose: Vec<tc.content.Round>
+    /// Spare magazines, loose rounds and everything else carried.
+    pub load: tc.meta.Load
     pub action: Action = .Ready
     pub timer: i32 = 0
     /// How long the action takes in all.
@@ -123,49 +123,55 @@ pub fn Rig.sampler() -> Rig {
             Gun.new(.Carbine, .FiveBall, 8_200), Gun.new(.Battle, .SevenBall, 6_800), Gun.new(.Marksman, .SevenBall, 8_800),
         ]
         held: 1
-        spares: []
-        loose: []
+        load: tc.meta.Load.new()
     }
-    r.stock(.Pistol, .NineBall, 2)
-    r.stock(.Smg, .NineBall, 5)
+    // What is wanted in a hurry goes in first, so it lands in the chest rig.
+    r.stock(.Smg, .NineBall, 4)
     r.stock(.Smg, .NineAp, 2)
-    r.stock(.Carbine, .FiveBall, 3)
+    for _ in 0..5 { r.load.keep(tc.meta.Item.of(.Grenade, 1)) }
+    let meds: [(Med, i32); 5] = [(.Bandage, 3), (.Tourniquet, 1), (.Painkillers, 1), (.Splint, 1), (.Medkit, 1)]
+    for m in meds { r.load.keep(tc.meta.Item.of(.Cure(m.0), m.1)) }
+    r.stock(.Pistol, .NineBall, 1)
+    r.stock(.Carbine, .FiveBall, 2)
     r.stock(.Carbine, .FiveAp, 1)
-    r.stock(.Battle, .SevenBall, 3)
-    r.stock(.Battle, .SevenAp, 1)
-    r.stock(.Marksman, .SevenBall, 2)
-    r.stock(.Marksman, .SevenAp, 2)
-    for _ in 0..8 { r.loose.push(.Slug) }
-    for _ in 0..24 { r.loose.push(.Buck) }
+    r.stock(.Battle, .SevenBall, 2)
+    r.stock(.Marksman, .SevenBall, 1)
+    r.stock(.Marksman, .SevenAp, 1)
+    r.load.keep(tc.meta.Item.of(.Ammo(.Slug), 8))
+    for _ in 0..2 { r.load.keep(tc.meta.Item.of(.Ammo(.Buck), 12)) }
     r
 }
 
+/// The bags a reload may reach into.
+priv const CARRIED: [u64; 2] = [tc.meta.CHEST, tc.meta.PACK]
+
 /// Adds full magazines for a gun.
 priv fn Rig.stock(mut r: Rig, gun: tc.content.GunKind, round: tc.content.Round, count: i32) {
-    for _ in 0..count { r.spares.push(Magazine.of(gun, gun.stats(tc.content.Mods {}).capacity, round)) }
+    for _ in 0..count { r.load.keep(tc.meta.Item.mag(gun, round, std.i32.MAX)) }
 }
 
-/// Found ammunition for the gun in hand.
-pub fn Rig.resupply(mut r: Rig) {
-    let kind = r.guns[r.held].kind
-    let cap = r.guns[r.held].stats.capacity
-    let round: tc.content.Round = match kind.info().calibre { .Nine => .NineBall, .Twelve => .Buck, .Five => .FiveBall, .Seven => .SevenBall }
-    if kind.info().tube {
-        for _ in 0..12 { r.loose.push(round) }
-    } else {
-        for _ in 0..2 { r.spares.push(Magazine.of(kind, cap, round)) }
-    }
+/// The medicine carried.
+pub fn Rig.pouch(r: Rig) -> Pouch {
+    let p = Pouch { count: [0, 0, 0, 0, 0] }
+    for m in MEDS { p.count[m.id()] = r.load.count(.Cure(m)) }
+    p
 }
 
-/// Every round the player has, wherever it is.
+priv fn rounds_in(i: tc.meta.Item, round: tc.content.Round) -> i32 {
+    let n: i32 = if i.thing == .Ammo(round) { i.count } else { 0 }
+    for x in i.rounds { if x == round { n += 1 } }
+    n
+}
+
+/// Every round the player has, wherever it is, including any being let go of.
 pub fn Rig.count(r: Rig, round: tc.content.Round) -> i32 {
     let n: i32 = 0
     for g in r.guns {
         if g.chamber == .Some(round) { n += 1 }
         for x in g.mag.rounds { if x == round { n += 1 } }
     }
-    for m in r.spares { for x in m.rounds { if x == round { n += 1 } } }
-    for x in r.loose { if x == round { n += 1 } }
+    for b in CARRIED { for p in r.load.bags[b].items { n += rounds_in(p.item, round) } }
+    for i in r.load.dropped { n += rounds_in(i, round) }
     n
 }
 
@@ -173,22 +179,26 @@ pub fn Rig.count(r: Rig, round: tc.content.Round) -> i32 {
 pub fn Rig.usable(r: Rig, i: u64) -> bool {
     let g = r.guns[i]
     if g.chamber.is_some() || g.mag.count() > 0 { return true }
-    for m in r.spares { if m.gun == g.kind && m.count() > 0 { return true } }
-    for x in r.loose { if x.info().calibre == g.kind.info().calibre { return true } }
+    for b in CARRIED {
+        for p in r.load.bags[b].items {
+            if p.item.thing == .Mag(g.kind) && !p.item.rounds.is_empty() { return true }
+            if p.item.thing is .Ammo(x) && x.info().calibre == g.kind.info().calibre { return true }
+        }
+    }
     false
 }
 
 pub fn Rig.spare_count(r: Rig) -> i32 {
     let kind = r.guns[r.held].kind
     let n: i32 = 0
-    for m in r.spares { if m.gun == kind && m.count() > 0 { n += 1 } }
+    for b in CARRIED { for p in r.load.bags[b].items { if p.item.thing == .Mag(kind) && !p.item.rounds.is_empty() { n += 1 } } }
     n
 }
 
 pub fn Rig.loose_count(r: Rig) -> i32 {
     let calibre = r.guns[r.held].kind.info().calibre
     let n: i32 = 0
-    for x in r.loose { if x.info().calibre == calibre { n += 1 } }
+    for x in tc.content.ROUNDS { if x.info().calibre == calibre { n += r.load.count(.Ammo(x)) } }
     n
 }
 
@@ -206,42 +216,47 @@ pub fn Rig.steady(r: Rig, moving: bool) -> i32 {
 }
 
 /// The magazine a reload would pick: the preferred round first, then the fullest.
-priv fn Rig.pick_spare(r: Rig) -> Option<u64> {
+priv fn Rig.pick_spare(r: Rig) -> Option<(u64, u64)> {
     let g = r.guns[r.held]
     let have = g.mag.count()
     let wanted = g.prefer.is_some()
     let match_now = wanted && g.mag.top() == g.prefer
-    let best: Option<u64> = .None
+    let best: Option<(u64, u64)> = .None
     if wanted {
         let most: i32 = if match_now { have } else { 0 }
-        for i in 0..r.spares.len() {
-            if r.spares[i].gun == g.kind && r.spares[i].top() == g.prefer && r.spares[i].count() > most {
-                most = r.spares[i].count()
-                best = .Some(i)
+        for b in CARRIED {
+            for i in 0..r.load.bags[b].items.len() {
+                let m = r.load.bags[b].items[i]
+                if m.item.thing == .Mag(g.kind) && m.item.top() == g.prefer && m.item.rounds.len().to_i32() > most {
+                    most = m.item.rounds.len().to_i32()
+                    best = .Some((b, i))
+                }
             }
         }
         // Don't trade a mostly full magazine of the right rounds for the wrong ones.
         if best.is_some() || (match_now && have * 4 > g.mag.capacity) { return best }
     }
     let most = have
-    for i in 0..r.spares.len() {
-        if r.spares[i].gun == g.kind && r.spares[i].count() > most {
-            most = r.spares[i].count()
-            best = .Some(i)
+    for b in CARRIED {
+        for i in 0..r.load.bags[b].items.len() {
+            let m = r.load.bags[b].items[i]
+            if m.item.thing == .Mag(g.kind) && m.item.rounds.len().to_i32() > most {
+                most = m.item.rounds.len().to_i32()
+                best = .Some((b, i))
+            }
         }
     }
     best
 }
 
 /// The loose round to push in next.
-priv fn Rig.pick_loose(r: Rig) -> Option<u64> {
+priv fn Rig.pick_loose(r: Rig) -> Option<tc.content.Round> {
     let g = r.guns[r.held]
     if g.mag.count() >= g.mag.capacity { return .None }
-    let best: Option<u64> = .None
-    for i in 0..r.loose.len() {
-        if r.loose[i].info().calibre != g.kind.info().calibre { continue }
-        best = .Some(i)
-        if g.prefer == .Some(r.loose[i]) { break }
+    let best: Option<tc.content.Round> = .None
+    for x in tc.content.ROUNDS {
+        if x.info().calibre != g.kind.info().calibre || r.load.count(.Ammo(x)) == 0 { continue }
+        if best.is_none() || g.prefer == .Some(x) { best = .Some(x) }
     }
     best
 }
@@ -283,8 +298,8 @@ priv fn Rig.next_round(mut r: Rig) {
     for step in 1..n {
         let round = tc.content.ROUNDS[((now + step) % n).to_u64()]
         let found = false
-        for m in r.spares { if m.gun == kind && m.top() == .Some(round) { found = true } }
-        if kind.info().tube { for x in r.loose { if x == round { found = true } } }
+        for b in CARRIED { for p in r.load.bags[b].items { if p.item.thing == .Mag(kind) && p.item.top() == .Some(round) { found = true } } }
+        if kind.info().tube && round.info().calibre == kind.info().calibre && r.load.count(.Ammo(round)) > 0 { found = true }
         if found {
             r.guns[r.held].prefer = .Some(round)
             return
@@ -298,18 +313,25 @@ pub fn Rig.refit(mut r: Rig, kit: i32) {
     let stats = kind.stats(tc.content.kit(kit, kind))
     r.guns[r.held].kit = kit
     r.guns[r.held].stats = stats
-    r.guns[r.held].mag.resize(stats.capacity, mut r.loose)
-    for i in 0..r.spares.len() {
-        if r.spares[i].gun == kind { r.spares[i].resize(stats.capacity, mut r.loose) }
+    let spilled: Vec<tc.content.Round> = []
+    r.guns[r.held].mag.capacity = stats.capacity
+    spill(mut r.guns[r.held].mag.rounds, stats.capacity, mut spilled)
+    for b in CARRIED {
+        for i in 0..r.load.bags[b].items.len() {
+            if r.load.bags[b].items[i].item.thing != .Mag(kind) { continue }
+            r.load.bags[b].items[i].item.capacity = stats.capacity
+            spill(mut r.load.bags[b].items[i].item.rounds, stats.capacity, mut spilled)
+        }
     }
+    for x in spilled { r.load.keep(tc.meta.Item.of(.Ammo(x), 1)) }
 }
 
-priv fn Magazine.resize(mut m: Magazine, capacity: i32, mut loose: Vec<tc.content.Round>) {
-    m.capacity = capacity
-    while m.count() > capacity {
-        let last = m.rounds.len() - 1
-        loose.push(m.rounds[last])
-        m.rounds.truncate(last)
+/// Takes out the rounds a magazine can no longer hold.
+priv fn spill(mut rounds: Vec<tc.content.Round>, capacity: i32, mut out: Vec<tc.content.Round>) {
+    while rounds.len() > capacity.to_u64() {
+        let last = rounds.len() - 1
+        out.push(rounds[last])
+        rounds.truncate(last)
     }
 }
 
@@ -320,16 +342,18 @@ priv fn Rig.finish(mut r: Rig) {
     match done {
         .Ready | .Draw => (),
         .Swap => {
-            if r.pick_spare() is .Some(i) {
-                std.mem.swap(mut r.guns[r.held].mag, mut r.spares[i])
+            if r.pick_spare() is .Some(at) {
+                // The old magazine goes back where the new one came from.
+                let (b, i) = at
+                std.mem.swap(mut r.guns[r.held].mag.rounds, mut r.load.bags[b].items[i].item.rounds)
+                std.mem.swap(mut r.guns[r.held].mag.capacity, mut r.load.bags[b].items[i].item.capacity)
                 r.guns[r.held].feed()
                 r.known = REMEMBER
             }
         }
         .Insert => {
-            if r.pick_loose() is .Some(i) {
-                let round = r.loose[i]
-                let _ = r.loose.swap_remove(i) ?? round
+            if r.pick_loose() is .Some(round) {
+                let _ = r.load.spend(.Ammo(round))
                 r.guns[r.held].mag.rounds.push(round)
                 r.guns[r.held].feed()
                 r.known = REMEMBER
@@ -465,10 +489,7 @@ pub fn Rig.hash(r: Rig, seed: u64) -> u64 {
         for v in [g.kind.id(), g.kit, mode_id(g.mode), g.condition, if g.jammed { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
         h = hash_mag(h, g.mag)
     }
-    h = tc.math.mix(h, r.spares.len())
-    for m in r.spares { h = hash_mag(h, m) }
-    h = tc.math.mix(h, r.loose.len())
-    for x in r.loose { h = tc.math.mix_i32(h, x.id()) }
+    h = r.load.hash(h)
     for v in [r.action.id(), r.timer, r.total, r.cooldown, r.heat, r.aim, r.queued, r.burst, r.known, if r.sore { 1 } else { 0 }] { h = tc.math.mix_i32(h, v) }
     h
 }

@@ -13,6 +13,8 @@ pub struct Armour {
 pub fn Armour.vest() -> Armour { Armour { class: 2, left: 40, full: 40 } }
 pub fn Armour.plates() -> Armour { Armour { class: 3, left: 50, full: 50 } }
 pub fn Armour.heavy() -> Armour { Armour { class: 4, left: 90, full: 90, helmet: true } }
+/// The same armour with only some of it left.
+pub fn Armour.worn(a: Armour, percent: i32) -> Armour { Armour { left: std.num.max(a.full * percent / 100, 1), ..a } }
 pub fn Armour.covers(a: Armour, z: Zone) -> bool { a.stands() && (z is .Thorax | .Stomach || (z is .Head && a.helmet)) }
 pub fn Armour.stands(a: Armour) -> bool { a.class > 0 && a.left > 0 }
 

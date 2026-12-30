@@ -53,7 +53,7 @@ test "damage and medicine keep every zone within its limits" (seed: u64) {
             let used = p.treat(m, mut b)
             assert used == (had > 0 && useful) && p.count[m.id()] == had - (if used { 1 } else { 0 })
             assert b.missing() <= before
-            if !used { p.add(m, 1) }
+            if !used { p.count[m.id()] += 1 }
         }
         b.step(tick)
         for i in 0..5 { assert b.hp[i] >= 0 && b.hp[i] <= b.full[i] }

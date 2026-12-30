@@ -1,0 +1,22 @@
+namespace tc.view
+
+test "the panel lists the bags, and hides a container until it has been searched" {
+    let w = tc.sim.World.new(3)
+    let p = std.json.decode<Panel>(panel(w))?
+    assert p.bags.len() == 2 && p.exits.len() == 3 && p.worth == p.brought && p.goods.is_empty()
+    assert p.bags[0].items.len() == w.rig.load.bags[0].items.len()
+    // Stand next to a toolbox and look inside.
+    w.foes.clear()
+    let at: Option<u64> = .None
+    for i in 0..w.loots.len() { if w.loots[i].kind is .Tools { at = .Some(i) } }
+    let .Some(i) = at else { fail NotFound {} }
+    w.player.x = w.loots[i].x
+    w.player.y = w.loots[i].y
+    w.step(tc.sim.Input { buttons: tc.sim.BTN_USE })
+    let during = std.json.decode<Panel>(panel(w))?
+    assert during.bags.len() == 3 && during.bags[2].hidden && during.bags[2].items.is_empty() && during.bags[2].name == "Toolbox"
+    for _ in 0..90 { w.step(tc.sim.Input {}) }
+    let after = std.json.decode<Panel>(panel(w))?
+    assert !after.bags[2].hidden && after.bags[2].items.len() >= 2
+    for g in after.bags[2].items { assert g.kind == "good" && g.worth > 0 }
+}

@@ -28,7 +28,13 @@ priv fn total(r: Rig) -> i32 {
 
 /// No magazine is overfull, none holds the wrong calibre, and chambers match their guns.
 priv fn check_rig(r: Rig) {
-    for m in r.spares { check_magazine(m) }
+    for b in r.load.bags {
+        for p in b.items {
+            if !(p.item.thing is .Mag(_)) { continue }
+            assert p.item.rounds.len().to_i32() <= p.item.capacity
+            if p.item.thing is .Mag(gun) { for x in p.item.rounds { assert x.info().calibre == gun.info().calibre } }
+        }
+    }
     for g in r.guns {
         check_magazine(g.mag)
         assert g.mag.gun == g.kind

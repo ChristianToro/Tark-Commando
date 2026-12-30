@@ -38,12 +38,12 @@ export function nativeHashes(seed, log) {
 // Runs a log through a Game. Also sent to the page as source, so it can't use outside names.
 export function replay(game, seed, log) {
   const view = new DataView(log.buffer, log.byteOffset, log.byteLength);
-  const steps = log.byteLength / 12;
+  const steps = log.byteLength / 16;
   game.open(seed);
   const lines = [`0 ${game.hash()}`];
   for (let t = 1; t <= steps; t++) {
-    const at = (t - 1) * 12;
-    game.step(view.getUint32(at, true), view.getInt32(at + 4, true), view.getInt32(at + 8, true));
+    const at = (t - 1) * 16;
+    game.step(view.getUint32(at, true), view.getInt32(at + 4, true), view.getInt32(at + 8, true), view.getUint32(at + 12, true));
     if (t % 500 === 0 || t === steps) lines.push(`${t} ${game.hash()}`);
   }
   return lines;

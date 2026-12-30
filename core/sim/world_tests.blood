@@ -9,7 +9,10 @@ priv fn room(rows: [str]) -> World {
     w.grid = level.grid
     w.player.x = level.player.x
     w.player.y = level.player.y
-    w.pickups = level.pickups
+    w.loots.clear()
+    let luck = std.rand.seeded(5)
+    for c in level.caches { w.loots.push(Loot.cache(c, mut luck)) }
+    w.reserves.clear()
     w.foes.clear()
     for s in level.foes {
         let f = Foe.spawn(s, 1000)
@@ -58,8 +61,8 @@ test "nothing ever ends up inside a wall" (seed: u64) {
     let r = std.rand.seeded(seed + 100)
     let buttons: u32 = 0
     for t in 0..2500 {
-        if t % 23 == 0 { buttons = r.below(262144).to_u32() }
-        w.step(Input { buttons, aim_x: r.range_i32(0, 480 * 256), aim_y: r.range_i32(0, 270 * 256) })
+        if t % 23 == 0 { buttons = r.below(2097152).to_u32() }
+        w.step(Input { buttons, aim_x: r.range_i32(0, 480 * 256), aim_y: r.range_i32(0, 270 * 256), cmd: r.below(1_048_576).to_u32() })
         assert !w.grid.hits_body(w.player.x, w.player.y, BODY_HALF)
     }
     for s in w.foes { assert !w.grid.hits_body(s.x, s.y, BODY_HALF) }
@@ -101,10 +104,10 @@ test "plates take more shooting, and less with better rounds" {
     assert shots_to_kill(.SevenAp) <= 2
 }
 
-test "a vest softens hits and is only picked up when it helps" {
+test "a vest goes on when grabbed bare, and softens hits" {
     let w = room(["#####", "#...#", "#.v.#", "#.P.#", "#####"])
-    hold(mut w, BTN_UP, 12)
-    assert w.pickups.is_empty() && w.player.armour == Armour.vest()
+    hold(mut w, BTN_GRAB, 40)
+    assert !w.loots[0].tempting() && w.player.armour == Armour.vest()
     while w.player.armour.left == 40 { w.shoot_player(.Stray, AHEAD_VEC) }
     assert w.player.body.missing() > 0
 }
@@ -179,7 +182,7 @@ test "crates break under fire, gates only to explosives" {
     g.step(aim)
     hold(mut g, 0, 80)
     assert g.grid.at(2, 2) == T_RUBBLE
-    assert g.player.grenades == GRENADES_START - 1 && g.player.body.missing() == 0
+    assert g.rig.load.count(.Grenade) == 4 && g.player.body.missing() == 0
 }
 
 test "walls shield bodies from a blast" {
@@ -204,23 +207,13 @@ test "enemies warn before they fire, and standing still gets you killed" {
 
 test "death and escape both restart on a fresh press, not a held button" {
     let w = room(["#####", "#EEE#", "#...#", "#.P.#", "#####"])
-    hold(mut w, BTN_UP | BTN_FIRE, 120)
+    hold(mut w, BTN_UP | BTN_FIRE, 60 + LEAVE_TICKS.to_u64())
     assert w.phase is .Out
     let cues = w.fx.next_cue
     hold(mut w, 0, 1)
     hold(mut w, BTN_RESTART, 1)
     assert w.phase is .Playing && w.tick == 0 && w.fx.next_cue >= cues
     assert w.foes.len() == World.new(5).foes.len()
-}
-
-test "pickups are only taken when useful" {
-    let w = room(["#####", "#...#", "#.m.#", "#.P.#", "#####"])
-    w.player.pouch.count = [5, 5, 5, 5, 5]
-    hold(mut w, BTN_UP, 12)
-    assert w.pickups.len() == 1
-    w.player.pouch.count = [1, 1, 1, 1, 1]
-    hold(mut w, 0, 1)
-    assert w.pickups.is_empty() && w.player.pouch.count[Med.Medkit.id()] == 2
 }
 
 test "treating takes time, and pulling the trigger puts the medicine back" {
@@ -230,11 +223,11 @@ test "treating takes time, and pulling the trigger puts the medicine back" {
     assert w.player.using == .Some(.Tourniquet)
     hold(mut w, 0, 20)
     hold(mut w, BTN_FIRE, 2)
-    assert w.player.using.is_none() && w.player.body.heavy != 0 && w.player.pouch.has(.Tourniquet)
+    assert w.player.using.is_none() && w.player.body.heavy != 0 && w.rig.pouch().has(.Tourniquet)
     assert w.rig.guns[1].mag.count() < 30
     hold(mut w, BTN_HEAL, 1)
     hold(mut w, 0, 60)
-    assert w.player.body.heavy == 0 && !w.player.pouch.has(.Tourniquet)
+    assert w.player.body.heavy == 0 && !w.rig.pouch().has(.Tourniquet)
 }
 
 test "an untreated heavy bleed kills, a light one does not" {
@@ -275,7 +268,7 @@ test "effects never change the outcome" {
 
 test "input survives its byte encoding" {
     let log = std.bytes.Bytes.new()
-    let i = Input { buttons: BTN_DOWN, aim_x: -5, aim_y: 99 }
+    let i = Input { buttons: BTN_DOWN, aim_x: -5, aim_y: 99, cmd: 0x000f_1234 }
     i.write(mut log)
     assert log.len() == INPUT_BYTES
     assert Input.read(log.view_of(), 0) == i

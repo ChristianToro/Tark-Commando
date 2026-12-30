@@ -18,6 +18,31 @@
   #help { left: 2%; top: 3%; opacity: .85; }
   #message { inset: 0; display: grid; place-content: center; text-align: center; background: #0008;
              font-size: calc(12 * var(--px, 1px)); }
+  #clock { left: 0; right: 0; top: 3%; text-align: center; }
+  #prompt { left: 0; right: 0; bottom: 24%; text-align: center; }
+  #pause { inset: 0; display: grid; place-content: center; text-align: center; background: #000a; font-size: calc(12 * var(--px, 1px)); }
+  #game.pointing { cursor: default; }
+  #game > #bags { --cell: calc(17 * var(--px, 1px)); inset: 0; pointer-events: auto; background: #0006; }
+  #loot, #carried { position: absolute; top: 9%; }
+  #loot { left: 3%; }
+  #carried { right: 3%; }
+  .grid { position: relative; background: #14160fd0 repeating-linear-gradient(0deg, #4a4d40 0 1px, transparent 1px var(--cell));
+          background-image: repeating-linear-gradient(0deg, #4a4d40 0 1px, transparent 1px var(--cell)), repeating-linear-gradient(90deg, #4a4d40 0 1px, transparent 1px var(--cell));
+          outline: 1px solid #6c7060; margin-bottom: calc(3 * var(--px, 1px)); }
+  .item { position: absolute; box-sizing: border-box; overflow: hidden; white-space: normal; overflow-wrap: anywhere; border: 1px solid #14160f; background: #5b5f52;
+          padding: calc(1 * var(--px, 1px)); font: calc(5 * var(--px, 1px)) / 1.1 Arial, sans-serif; }
+  .item:hover { border-color: #f0ead2; }
+  .item.mag { background: #4e5a64; }
+  .item.ammo { background: #6b5a35; }
+  .item.cure { background: #7d3a34; }
+  .item.grenade { background: #4a5a38; }
+  .item.vest { background: #3f5566; }
+  .item.good { background: #80682c; }
+  .item.lifted { opacity: .35; }
+  .item.ghost { pointer-events: none; opacity: .85; z-index: 1; }
+  .count { position: absolute; right: calc(1 * var(--px, 1px)); bottom: 0; font-size: calc(6 * var(--px, 1px)); }
+  .exits { font-size: calc(6 * var(--px, 1px)); }
+  #detail { position: absolute; left: 25%; right: 25%; bottom: 3%; text-align: center; font-size: calc(6 * var(--px, 1px)); }
   .low { color: #e8785a; }
   #stats { position: fixed; right: 6px; top: 4px; margin: 0; font: 11px monospace; color: #6c7468; }
   #crash { position: fixed; inset: 0; display: grid; place-items: center; margin: 0; padding: 2rem;
@@ -36,8 +61,16 @@ G or Space grenade
 R reload or clear a jam
 1-6 guns   B fire mode   V ammo type
 T check magazine   X attachments
-H treat wounds</div>
+H treat wounds
+E search   F take all   Tab bags
+Esc pause</div>
+  <div id="clock"></div>
+  <div id="prompt"></div>
+  <div id="bags" hidden><div id="loot"></div><div id="carried"></div><div id="detail"></div></div>
   <div id="message" hidden></div>
+  <div id="pause" hidden>Paused
+
+Esc or P to carry on</div>
 </div>
 <pre id="stats"></pre>
 <pre id="crash" hidden></pre>
